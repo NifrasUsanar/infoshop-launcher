@@ -38,6 +38,9 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
     envfile::write_my_ini(&layout, db_port)?;
     envfile::write_env(&layout, db_port, http_port)?;
 
+    // Never serve a Vite dev-server pointer; the bundle ships built assets.
+    bootstrap::ensure_built_assets(&layout);
+
     if layout.dev_mode {
         bootstrap::init_datadir(&layout)?;
     }
