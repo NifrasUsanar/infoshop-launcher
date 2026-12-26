@@ -114,6 +114,7 @@ impl Servers {
             let admin = self.layout.mariadb_bin.join("mysqladmin.exe");
             let status = Command::new(admin)
                 .args([
+                    "--skip-ssl",
                     "-h",
                     "127.0.0.1",
                     "-P",

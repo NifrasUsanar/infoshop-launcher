@@ -53,6 +53,7 @@ $phpExe   = Join-Path $phpDir 'php.exe'
 $mysqld   = Join-Path $mariaDir 'bin\mysqld.exe'
 $mysqlCli = Join-Path $mariaDir 'bin\mysql.exe'
 $mysqlAdm = Join-Path $mariaDir 'bin\mysqladmin.exe'
+$dumpExe = Join-Path $mariaDir 'bin\mysqldump.exe'
 $installDb= Join-Path $mariaDir 'bin\mariadb-install-db.exe'
 
 # ---------------------------------------------------------------- frontend
@@ -137,7 +138,7 @@ if (-not $ready) {
 }
 
 function Invoke-Sql([string]$sql) {
-    $out = & $mysqlCli -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" -e $sql 2>&1
+    $out = & $mysqlCli --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" -e $sql 2>&1
     if ($LASTEXITCODE -ne 0) { throw "mysql failed: $out" }
     return $out
 }
@@ -174,12 +175,13 @@ if (-not $SkipSeed) {
 }
 
 Say 'exporting SQL dump for cPanel...'
-& $mysqlCli -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" --databases $DbName --result-file=(Join-Path $stage 'infoshop.sql')
+$sqlPath = Join-Path $stage 'infoshop.sql'
+& $dumpExe --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" --databases $DbName "--result-file=$sqlPath"
 if ($LASTEXITCODE -ne 0) { throw 'mysqldump failed' }
 
 # ---------------------------------------------------------------- shutdown
 Say 'stopping MariaDB...'
-& $mysqlAdm -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" shutdown | Out-Null
+& $mysqlAdm --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" shutdown | Out-Null
 for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 500
     if ($proc.HasExited) { break }
@@ -189,7 +191,7 @@ if (-not $proc.HasExited) { $proc | Stop-Process -Force }
 # Strip build-time artefacts from the data directory.
 Remove-Item (Join-Path $datadir 'my.ini') -Force -ErrorAction SilentlyContinue
 Get-ChildItem $datadir -Filter '*.err' -File -ErrorAction SilentlyContinue | Remove-Item -Force
-Remove-Item (Join-Path $datadir 'ib_logfile0') -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $datadir '*.pid') -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $stage 'data\mysqld-build.log') -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $stage 'data\mysqld-build.out') -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $stage 'data\my.ini') -Force -ErrorAction SilentlyContinue
