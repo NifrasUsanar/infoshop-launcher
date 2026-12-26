@@ -1,4 +1,4 @@
-﻿//! Minimal Windows tray icon: "Open InfoShop" and "Quit".
+//! Minimal Windows tray icon: "Open InfoShop" and "Quit".
 //!
 //! Implemented directly against user32/shell32 so the launcher stays
 //! dependency-light.
