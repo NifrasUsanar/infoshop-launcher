@@ -30,21 +30,56 @@ pub struct Layout {
     pub logs_dir: PathBuf,
     pub env_template: PathBuf,
     pub my_ini: PathBuf,
+    /// Development mode: running straight from `target/release` against the
+    /// repo's `resources/` runtimes and the `infoshop` source tree.
+    pub dev_mode: bool,
 }
 
 impl Layout {
     pub fn resolve(root_override: Option<PathBuf>) -> Result<Self, String> {
-        let root = match root_override {
-            Some(p) => p,
-            None => std::env::current_exe()
-                .map_err(|e| format!("cannot locate launcher executable: {e}"))?
-                .parent()
-                .ok_or("cannot determine launcher directory")?
-                .to_path_buf(),
-        };
-        let root = root.canonicalize().unwrap_or(root);
+        if let Some(root) = root_override {
+            return Ok(Self::bundle(root));
+        }
 
-        Ok(Self {
+        let exe_dir = std::env::current_exe()
+            .map_err(|e| format!("cannot locate launcher executable: {e}"))?
+            .parent()
+            .ok_or("cannot determine launcher directory")?
+            .to_path_buf();
+
+        // Bundle layout: php/ and mariadb/ sit next to the executable.
+        if exe_dir.join("php").join("php.exe").exists() {
+            return Ok(Self::bundle(exe_dir));
+        }
+
+        // Development layout: target/release/infoshop-launcher.exe.
+        if let Some(project) = exe_dir.parent().and_then(|p| p.parent()) {
+            if project.join("resources").join("php").join("php.exe").exists() {
+                let app = project
+                    .parent()
+                    .map(|repo| repo.join("infoshop"))
+                    .unwrap_or_else(|| project.join("infoshop"));
+                return Ok(Self {
+                    root: project.to_path_buf(),
+                    php_exe: project.join("resources").join("php").join("php.exe"),
+                    mariadb_bin: project.join("resources").join("mariadb").join("bin"),
+                    app_dir: app,
+                    data_dir: project.join("data"),
+                    datadir: project.join("data").join("mysql"),
+                    logs_dir: project.join("data").join("logs"),
+                    env_template: project.join("launcher.env"),
+                    my_ini: project.join("data").join("my.ini"),
+                    dev_mode: true,
+                });
+            }
+        }
+
+        Ok(Self::bundle(exe_dir))
+    }
+
+    fn bundle(root: PathBuf) -> Self {
+        let root = root.canonicalize().unwrap_or(root);
+        Self {
             php_exe: root.join("php").join("php.exe"),
             mariadb_bin: root.join("mariadb").join("bin"),
             app_dir: root.join("app"),
@@ -54,23 +89,46 @@ impl Layout {
             env_template: root.join("launcher.env"),
             my_ini: root.join("data").join("my.ini"),
             root,
-        })
+            dev_mode: false,
+        }
+    }
+
+    /// Router script argument for `php -S`. Bundles ship `app/router.php`;
+    /// the dev tree uses `scripts/router.php` from the launcher project.
+    pub fn router_arg(&self) -> String {
+        if self.app_dir.join("router.php").exists() {
+            "router.php".to_string()
+        } else {
+            self.root
+                .join("scripts")
+                .join("router.php")
+                .to_string_lossy()
+                .into_owned()
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut missing: Vec<&str> = Vec::new();
         for (path, label) in [
             (&self.php_exe, "php/php.exe"),
             (&self.mariadb_bin.join("mysqld.exe"), "mariadb/bin/mysqld.exe"),
             (&self.app_dir.join("artisan"), "app/artisan"),
-            (&self.datadir, "data/mysql (database)"),
             (&self.env_template, "launcher.env"),
         ] {
             if !path.exists() {
-                return Err(format!(
-                    "{label} not found at {}\n\nThe bundle looks incomplete - re-extract the full zip.",
-                    path.display()
-                ));
+                missing.push(label);
             }
+        }
+        // The data directory is only required for a shipped bundle; in
+        // development it is created and initialised on the fly.
+        if !self.dev_mode && !self.datadir.exists() {
+            missing.push("data/mysql (database)");
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "missing from the bundle: {}\n\nThe bundle looks incomplete - re-extract the full zip.",
+                missing.join(", ")
+            ));
         }
         Ok(())
     }

@@ -7,6 +7,7 @@
 //!
 //! Usage: `infoshop-pos.exe [--root <bundle-folder>] [--no-browser]`
 
+mod bootstrap;
 mod envfile;
 mod layout;
 mod servers;
@@ -58,7 +59,16 @@ fn run(root: Option<PathBuf>, open_browser: bool) -> Result<(), String> {
     envfile::write_my_ini(&layout, db_port)?;
     envfile::write_env(&layout, db_port, http_port)?;
 
+    if layout.dev_mode {
+        bootstrap::init_datadir(&layout)?;
+    }
+
     let mut servers = servers::Servers::start(&layout, db_port, http_port)?;
+
+    if layout.dev_mode {
+        bootstrap::ensure_database(&layout, db_port, http_port)?;
+    }
+
     let url = format!("http://127.0.0.1:{http_port}");
 
     util::log(&format!("opening browser at {url}"));

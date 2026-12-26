@@ -6,7 +6,13 @@ use crate::layout::{Layout, DB_NAME, DB_PASS, DB_USER};
 use std::path::Path;
 
 /// Writes `app/.env` from `launcher.env`, substituting the port placeholders.
+///
+/// In development mode the application's own `.env` is left untouched; the
+/// settings are passed to PHP through environment variables instead.
 pub fn write_env(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), String> {
+    if layout.dev_mode {
+        return Ok(());
+    }
     let template = std::fs::read_to_string(&layout.env_template)
         .map_err(|e| format!("cannot read launcher.env: {e}"))?;
 
@@ -16,6 +22,33 @@ pub fn write_env(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), St
 
     std::fs::write(layout.app_dir.join(".env"), contents)
         .map_err(|e| format!("cannot write app/.env: {e}"))
+}
+
+/// Environment variables handed to every PHP process the launcher spawns.
+/// Passing them explicitly keeps the launcher independent of any `.env` on
+/// disk (development mode reuses the developer's own `.env` for everything
+/// else).
+pub fn runtime_env(db_port: u16, http_port: u16) -> Vec<(String, String)> {
+    let pairs = [
+        ("APP_ENV", "production".to_string()),
+        ("APP_DEBUG", "false".to_string()),
+        ("APP_URL", format!("http://127.0.0.1:{http_port}")),
+        ("DB_CONNECTION", "mysql".to_string()),
+        ("DB_HOST", "127.0.0.1".to_string()),
+        ("DB_PORT", db_port.to_string()),
+        ("DB_DATABASE", DB_NAME.to_string()),
+        ("DB_USERNAME", DB_USER.to_string()),
+        ("DB_PASSWORD", DB_PASS.to_string()),
+        ("SESSION_DRIVER", "file".to_string()),
+        ("SESSION_SECURE_COOKIE", "false".to_string()),
+        ("SESSION_SAME_SITE", "lax".to_string()),
+        ("CACHE_STORE", "file".to_string()),
+        ("QUEUE_CONNECTION", "sync".to_string()),
+    ];
+    pairs
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
 }
 
 pub fn write_my_ini(layout: &Layout, db_port: u16) -> Result<(), String> {

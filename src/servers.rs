@@ -12,6 +12,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct Servers {
     layout: Layout,
     db_port: u16,
+    http_port: u16,
     mysql: Option<Child>,
     php: Option<Child>,
 }
@@ -21,12 +22,13 @@ impl Servers {
         let mut servers = Servers {
             layout: layout.clone(),
             db_port,
+            http_port,
             mysql: None,
             php: None,
         };
 
         servers.start_mysql()?;
-        servers.start_php(http_port)?;
+        servers.start_php()?;
         Ok(servers)
     }
 
@@ -67,27 +69,34 @@ impl Servers {
         Ok(())
     }
 
-    fn start_php(&mut self, http_port: u16) -> Result<(), String> {
+    fn start_php(&mut self) -> Result<(), String> {
         let out = log_file(&self.layout.logs_dir.join("php.out.log"));
         let err = log_file(&self.layout.logs_dir.join("php.err.log"));
-        let addr = format!("127.0.0.1:{http_port}");
+        let addr = format!("127.0.0.1:{}", self.http_port);
         log(&format!("starting PHP on {addr}"));
 
-        let child = Command::new(&self.layout.php_exe)
-            .args(["-S", &addr, "-t", "public", "router.php"])
+        let mut cmd = Command::new(&self.layout.php_exe);
+        cmd.args(["-S", &addr, "-t", "public", &self.layout.router_arg()])
             .current_dir(&self.layout.app_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err))
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW);
+
+        for (key, value) in crate::envfile::runtime_env(self.db_port, self.http_port) {
+            cmd.env(key, value);
+        }
+
+        let child = cmd
             .spawn()
             .map_err(|e| format!("could not start PHP: {e}"))?;
 
         self.php = Some(child);
 
-        if !util::http_ready(http_port, Duration::from_secs(30)) {
+        if !util::http_ready(self.http_port, Duration::from_secs(30)) {
             return Err(format!(
-                "PHP server did not answer on port {http_port} within 30s. See data/logs/php.err.log"
+                "PHP server did not answer on port {} within 30s. See data/logs/php.err.log",
+                self.http_port
             ));
         }
 

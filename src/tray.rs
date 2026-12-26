@@ -1,4 +1,4 @@
-//! Minimal Windows tray icon: "Open InfoShop" and "Quit".
+﻿//! Minimal Windows tray icon: "Open InfoShop" and "Quit".
 //!
 //! Implemented directly against user32/shell32 so the launcher stays
 //! dependency-light.
@@ -145,20 +145,18 @@ unsafe fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, 0x0000_0000, CMD_QUIT, wide("Quit").as_ptr());
 
         let mut point: POINT = std::mem::zeroed();
-        unsafe { GetCursorPos(&mut point) };
-        unsafe { SetForegroundWindow(hwnd) };
+        GetCursorPos(&mut point);
+        SetForegroundWindow(hwnd);
 
-        let command = unsafe {
-            TrackPopupMenu(
-                menu,
-                0x0000_0002 | 0x0000_0100, // TPM_RIGHTBUTTON | TPM_RETURNCMD
-                point.x,
-                point.y,
-                0,
-                hwnd,
-                std::ptr::null(),
-            )
-        };
+        let command = TrackPopupMenu(
+            menu,
+            0x0000_0002 | 0x0000_0100, // TPM_RIGHTBUTTON | TPM_RETURNCMD
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
 
         match command {
             c if c == CMD_OPEN as i32 => {
@@ -168,7 +166,7 @@ unsafe fn show_menu(hwnd: HWND) {
             }
             c if c == CMD_QUIT as i32 => {
                 QUIT.store(true, Ordering::Relaxed);
-                unsafe { PostQuitMessage(0) };
+                PostQuitMessage(0);
             }
             _ => {}
         }
