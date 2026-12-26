@@ -6,6 +6,9 @@
 /resources/mariadb/
 /resources/cache/
 
+# Development runtime state (MariaDB data directory, logs)
+/data/
+
 # Build output
 /dist/
 
