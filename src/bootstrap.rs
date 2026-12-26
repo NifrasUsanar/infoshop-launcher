@@ -123,6 +123,26 @@ pub fn ensure_database(layout: &Layout, db_port: u16, http_port: u16) -> Result<
     Ok(())
 }
 
+/// Makes sure the app serves the built assets.
+///
+/// Laravel's `vite()` helper switches to the Vite dev server whenever
+/// `public/hot` exists. That file is a leftover from a previous `npm run dev`
+/// and would leave the browser pointing at a dev server that is not running
+/// (blank page), so it is removed before the app is served.
+pub fn ensure_built_assets(layout: &Layout) {
+    let hot = layout.app_dir.join("public").join("hot");
+    if hot.exists() {
+        if std::fs::remove_file(&hot).is_ok() {
+            log("removed stale public/hot (the app will use the built assets)");
+        }
+    }
+
+    let manifest = layout.app_dir.join("public").join("build").join("manifest.json");
+    if !manifest.exists() {
+        log("WARNING: public/build/manifest.json is missing - run `npm run build` in the app");
+    }
+}
+
 fn run_artisan(
     layout: &Layout,
     db_port: u16,

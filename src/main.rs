@@ -60,6 +60,7 @@ fn run(root: Option<PathBuf>, open_browser: bool) -> Result<(), String> {
     envfile::write_env(&layout, db_port, http_port)?;
 
     if layout.dev_mode {
+        bootstrap::ensure_built_assets(&layout);
         bootstrap::init_datadir(&layout)?;
     }
 

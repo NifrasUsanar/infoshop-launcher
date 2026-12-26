@@ -76,7 +76,7 @@ $exclude  = @(
     '.git', 'node_modules', '.idea', '.vscode', 'tests',
     'public/hot', '.env', 'database/database.sqlite'
 )
-$robocopyArgs = @($AppSource, $appStage, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1', '/XD')
+$robocopyArgs = @($AppSource, $appStage, '/E', '/XJ', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1', '/XD')
 foreach ($e in $exclude) { $robocopyArgs += (Join-Path $AppSource $e) }
 $robocopyArgs += @('/XF', '*.log', '.env', '*.sqlite')
 
@@ -91,6 +91,12 @@ foreach ($d in @('storage\logs', 'storage\framework\cache\data', 'storage\framew
     Get-ChildItem $p -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 Remove-Item (Join-Path $appStage 'public\hot') -Force -ErrorAction SilentlyContinue
+
+# The storage link (junction on Windows) does not survive packaging/zip; the
+# launcher recreates public/storage -> storage/app/public at every start.
+# A plain copied directory here would hide uploads made after install.
+$staleStorage = Join-Path $appStage 'public\storage'
+if (Test-Path $staleStorage) { Remove-Item -Recurse -Force $staleStorage }
 
 # Router for the PHP built-in server.
 Copy-Item (Join-Path $PSScriptRoot 'router.php') (Join-Path $appStage 'router.php') -Force
@@ -221,6 +227,16 @@ if (-not (Test-Path $exe)) {
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 Copy-Item $exe (Join-Path $bundle 'infoshop-pos.exe') -Force
+
+# Tauri desktop shell (same bundle; opens the app in its own window).
+$tauriRoot = Join-Path $repoRoot 'infoshop-tauri'
+if (Test-Path (Join-Path $tauriRoot 'Cargo.toml')) {
+    Say 'building tauri shell (cargo build --release)...'
+    $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+    & $cargo build --release --manifest-path (Join-Path $tauriRoot 'Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'tauri cargo build failed' }
+    Copy-Item (Join-Path $tauriRoot 'target\release\infoshop-tauri.exe') (Join-Path $bundle 'infoshop-tauri.exe') -Force
+}
 
 # ---------------------------------------------------------------- release
 Say 'exporting cPanel release...'
