@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>InfoShop POS</title>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 18px; background: #0f172a; color: #e2e8f0;
+      font-family: "Segoe UI", system-ui, sans-serif; user-select: none;
+    }
+    img { width: 84px; height: auto; opacity: .95; }
+    .label { font-size: 15px; letter-spacing: .3px; }
+    .spinner {
+      width: 26px; height: 26px; border-radius: 50%;
+      border: 3px solid rgba(148, 163, 184, .25); border-top-color: #38bdf8;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <img src="logo.png" alt="InfoShop" />
+  <div class="label">Starting InfoShop&hellip;</div>
+  <div class="spinner"></div>
+</body>
+</html>

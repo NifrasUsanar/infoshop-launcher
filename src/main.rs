@@ -2,88 +2,76 @@
 
 //! InfoShop POS launcher.
 //!
-//! Starts the bundled MariaDB + PHP servers and opens the Laravel app in the
-//! user's default browser. A tray icon provides "Open InfoShop" and "Quit".
+//! Starts the bundled MariaDB + PHP servers and shows the Laravel app:
+//!   * by default in its own native window (Tauri),
+//!   * with `--browser` in the user's default browser.
 //!
-//! Usage: `infoshop-pos.exe [--root <bundle-folder>] [--no-browser]`
+//! Usage: `infoshop-pos.exe [--root <bundle-folder>] [--browser] [--no-browser]`
 
+mod boot;
 mod bootstrap;
 mod envfile;
 mod layout;
 mod servers;
+mod storage;
 mod tray;
 mod util;
+mod window;
 
-use layout::Layout;
 use std::path::PathBuf;
+
+/// How the application is presented to the user.
+enum Mode {
+    /// Native window (Tauri).
+    Window,
+    /// Default browser; `open` controls whether the browser is launched.
+    Browser { open: bool },
+}
 
 fn main() {
     let mut root: Option<PathBuf> = None;
-    let mut open_browser = true;
+    let mut mode = Mode::Window;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => root = args.next().map(PathBuf::from),
-            "--no-browser" => open_browser = false,
+            "--browser" => mode = Mode::Browser { open: true },
+            "--no-browser" => mode = Mode::Browser { open: false },
             _ => {}
         }
     }
 
-    match run(root, open_browser) {
-        Ok(()) => {}
-        Err(message) => {
-            fatal(&message);
-        }
+    if let Err(message) = run(root, mode) {
+        fatal(&message);
     }
 }
 
-fn run(root: Option<PathBuf>, open_browser: bool) -> Result<(), String> {
-    let layout = Layout::resolve(root)?;
-    std::fs::create_dir_all(&layout.logs_dir)
-        .map_err(|e| format!("cannot create {}: {e}", layout.logs_dir.display()))?;
-    util::init_log(&layout.logs_dir.join("launcher.log"));
-    util::log("launcher starting");
-
-    layout.validate()?;
-
+fn run(root: Option<PathBuf>, mode: Mode) -> Result<(), String> {
     // Single instance: one launcher (and one database) per machine.
     if !acquire_single_instance() {
         util::log("another launcher instance is already running - exiting");
+        if matches!(mode, Mode::Window) {
+            fatal("InfoShop POS is already running.\n\nOpen it from the taskbar tray icon.");
+        }
         return Ok(());
     }
 
-    let db_port = util::free_port()?;
-    let http_port = util::free_port()?;
-
-    envfile::write_my_ini(&layout, db_port)?;
-    envfile::write_env(&layout, db_port, http_port)?;
-
-    if layout.dev_mode {
-        bootstrap::ensure_built_assets(&layout);
-        bootstrap::init_datadir(&layout)?;
+    match mode {
+        Mode::Window => window::run(root),
+        Mode::Browser { open } => {
+            let mut started = boot::start(root)?;
+            if open {
+                util::log(&format!("opening browser at {}", started.url));
+                tray::open_browser(&started.url);
+            }
+            // Runs until the user picks "Quit" in the tray.
+            tray::run(&started.url)?;
+            started.servers.stop();
+            util::log("launcher stopped");
+            Ok(())
+        }
     }
-
-    let mut servers = servers::Servers::start(&layout, db_port, http_port)?;
-
-    if layout.dev_mode {
-        bootstrap::ensure_database(&layout, db_port, http_port)?;
-    }
-
-    let url = format!("http://127.0.0.1:{http_port}");
-
-    util::log(&format!("opening browser at {url}"));
-    if open_browser {
-        tray::open_browser(&url);
-    }
-
-    // Ctrl+C / console close keeps a clean shutdown when a console is attached.
-    let tray_result = tray::run(&url);
-    servers.stop();
-    tray_result?;
-
-    util::log("launcher stopped");
-    Ok(())
 }
 
 /// Creates a named mutex; `false` when another instance already owns it.

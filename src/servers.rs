@@ -87,6 +87,15 @@ impl Servers {
             cmd.env(key, value);
         }
 
+        // Put the bundled MariaDB tools (mysqldump, mysql, mysqladmin) on PATH so
+        // the app's `exec('mysqldump ...')` backup endpoint works in the bundle.
+        let mut path = self.layout.mariadb_bin.clone().into_os_string();
+        if let Some(existing) = std::env::var_os("PATH") {
+            path.push(";");
+            path.push(existing);
+        }
+        cmd.env("PATH", path);
+
         let child = cmd
             .spawn()
             .map_err(|e| format!("could not start PHP: {e}"))?;

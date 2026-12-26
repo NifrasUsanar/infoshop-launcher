@@ -2,14 +2,20 @@
 name = "infoshop-launcher"
 version = "0.1.0"
 edition = "2021"
-description = "Portable launcher for InfoShop: starts bundled MariaDB + PHP and opens the app in the browser"
+description = "Portable launcher for InfoShop: starts bundled MariaDB + PHP and opens the app in its own window (or the browser)"
 license = "MIT"
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_Shell",

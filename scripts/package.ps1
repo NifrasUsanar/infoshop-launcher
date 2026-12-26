@@ -43,6 +43,13 @@ $BuildPort  = 3310
 
 function Say($msg) { Write-Host "[package] $msg" }
 
+# A running launcher keeps data\ and the logs locked; the bundle would be
+# copied from a live installation and the zip step would fail.
+$running = Get-Process -Name 'infoshop-pos', 'infoshop-launcher' -ErrorAction SilentlyContinue
+if ($running) {
+    throw 'an InfoShop launcher is still running - quit it (tray icon > Quit) and run the package script again'
+}
+
 # ---------------------------------------------------------------- runtimes
 if (-not (Test-Path (Join-Path $phpDir 'php.exe')) -or -not (Test-Path (Join-Path $mariaDir 'bin\mysqld.exe'))) {
     Say 'staging runtimes (download)...'
@@ -120,6 +127,7 @@ character-set-server=utf8mb4
 collation-server=utf8mb4_unicode_ci
 default-storage-engine=InnoDB
 innodb-buffer-pool-size=64M
+innodb_log_file_size=32M
 max-connections=50
 skip-ssl
 
@@ -214,11 +222,17 @@ Copy-Item $mariaDir (Join-Path $bundle 'mariadb') -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'data') | Out-Null
 Copy-Item $datadir (Join-Path $bundle 'data\mysql') -Recurse -Force
 
+# Runtime logs never ship: they are empty on a fresh install and they would
+# block the zip while the app is running.
+New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'data\logs') | Out-Null
+Get-ChildItem (Join-Path $bundle 'data\logs') -File -ErrorAction SilentlyContinue | Remove-Item -Force
+
 # The .env template ships with the baked key.
 Set-Content -Path (Join-Path $bundle 'launcher.env') `
     -Value ($envTemplate -replace '__APP_KEY__', $appKey) -Encoding UTF8
 
-# Launcher binary.
+# Launcher binary: one executable that opens the app in its own window
+# (--browser switches back to the classic browser launch).
 $exe = Join-Path $root 'target\release\infoshop-launcher.exe'
 if (-not (Test-Path $exe)) {
     Say 'building launcher binary (cargo build --release)...'
@@ -227,16 +241,6 @@ if (-not (Test-Path $exe)) {
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 Copy-Item $exe (Join-Path $bundle 'infoshop-pos.exe') -Force
-
-# Tauri desktop shell (same bundle; opens the app in its own window).
-$tauriRoot = Join-Path $repoRoot 'infoshop-tauri'
-if (Test-Path (Join-Path $tauriRoot 'Cargo.toml')) {
-    Say 'building tauri shell (cargo build --release)...'
-    $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
-    & $cargo build --release --manifest-path (Join-Path $tauriRoot 'Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'tauri cargo build failed' }
-    Copy-Item (Join-Path $tauriRoot 'target\release\infoshop-tauri.exe') (Join-Path $bundle 'infoshop-tauri.exe') -Force
-}
 
 # ---------------------------------------------------------------- release
 Say 'exporting cPanel release...'

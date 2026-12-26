@@ -44,6 +44,9 @@ pub fn runtime_env(db_port: u16, http_port: u16) -> Vec<(String, String)> {
         ("SESSION_SAME_SITE", "lax".to_string()),
         ("CACHE_STORE", "file".to_string()),
         ("QUEUE_CONNECTION", "sync".to_string()),
+        // The launcher serves with docroot = public/, so image URLs must not
+        // carry the cPanel-style "public/" prefix.
+        ("PUBLIC_PATH_PREFIX", String::new()),
     ];
     pairs
         .into_iter()
@@ -63,6 +66,7 @@ pub fn write_my_ini(layout: &Layout, db_port: u16) -> Result<(), String> {
          collation-server=utf8mb4_unicode_ci\n\
          default-storage-engine=InnoDB\n\
          innodb-buffer-pool-size=64M\n\
+         innodb_log_file_size=32M\n\
          max-connections=50\n\
          skip-ssl\n\
          log-error={log}\n\
