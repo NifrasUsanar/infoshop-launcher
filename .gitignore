@@ -1,0 +1,15 @@
+# Rust
+/target/
+
+# Downloaded runtimes (fetched by scripts/fetch-runtimes.ps1)
+/resources/php/
+/resources/mariadb/
+/resources/cache/
+
+# Build output
+/dist/
+
+# Editors
+.idea/
+.vscode/
+*.log
