@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>InfoShop POS - till setup</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --line: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #4ade80;
+      --bad: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      user-select: none;
+    }
+    h1 { font-size: 19px; margin: 0; font-weight: 600; }
+    .lead { color: var(--muted); margin: -8px 0 0; line-height: 1.45; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel h2 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+    .modes { display: flex; flex-direction: column; gap: 8px; }
+    .mode {
+      display: flex; gap: 10px; align-items: flex-start;
+      border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+      cursor: pointer;
+    }
+    .mode:hover { border-color: #475569; }
+    .mode.sel { border-color: var(--accent); background: rgba(56, 189, 248, .08); }
+    .mode input { margin-top: 2px; accent-color: var(--accent); }
+    .mode b { font-weight: 600; }
+    .mode span { color: var(--muted); display: block; margin-top: 2px; line-height: 1.4; }
+    label.field { display: flex; flex-direction: column; gap: 5px; }
+    label.field span { color: var(--muted); font-size: 12px; }
+    input[type=text], input[type=password], input[type=email] {
+      background: #0b1220; color: var(--text);
+      border: 1px solid var(--line); border-radius: 7px;
+      padding: 9px 11px; font-size: 14px; font-family: inherit;
+      user-select: text;
+    }
+    input:focus { outline: none; border-color: var(--accent); }
+    .row { display: flex; gap: 10px; }
+    .row > * { flex: 1; }
+    button {
+      background: var(--accent); color: #06283a; border: none; border-radius: 7px;
+      padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+      font-family: inherit;
+    }
+    button:hover { filter: brightness(1.08); }
+    button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    button.ghost:hover { border-color: var(--muted); }
+    button.danger { background: transparent; color: var(--bad); border: 1px solid #7f1d1d; }
+    button.danger:hover { background: rgba(248, 113, 113, .1); }
+    button:disabled { opacity: .55; cursor: default; }
+    .status { min-height: 20px; font-size: 13px; line-height: 1.45; }
+    .status.ok { color: var(--ok); }
+    .status.bad { color: var(--bad); }
+    .status.busy { color: var(--accent); }
+    .facts { color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+    .facts b { color: var(--text); font-weight: 600; }
+    .foot { display: flex; gap: 10px; margin-top: auto; }
+    .foot button { flex: 1; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div>
+    <h1>Till setup</h1>
+    <p class="lead">Is this computer the shop's own server, or a till that mirrors one?</p>
+  </div>
+
+  <div class="panel">
+    <div class="modes">
+      <label class="mode" id="mode-master">
+        <input type="radio" name="mode" value="master" />
+        <span>
+          <b>This is the master</b>
+          <span>The shop's own server. It holds the data and the tills sync with it.</span>
+        </span>
+      </label>
+      <label class="mode" id="mode-client">
+        <input type="radio" name="mode" value="client" />
+        <span>
+          <b>This is a till (client)</b>
+          <span>Mirrors a master and keeps selling when the master cannot be reached.</span>
+        </span>
+      </label>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="client-panel">
+    <h2>Connect to a master</h2>
+    <label class="field">
+      <span>Address of the master</span>
+      <input type="text" id="master-url" placeholder="http://192.168.1.10:8080" />
+    </label>
+    <label class="field">
+      <span>Name of this till</span>
+      <input type="text" id="till-name" placeholder="Till 1" />
+    </label>
+    <div class="row">
+      <label class="field">
+        <span>Your account on the master</span>
+        <input type="text" id="email" placeholder="admin@example.com" />
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="password" placeholder="••••••••" />
+      </label>
+    </div>
+    <button id="connect">Connect to the master</button>
+    <div class="row">
+      <button class="ghost" id="test">Test the connection</button>
+      <button class="ghost" id="sync">Sync with the master now</button>
+    </div>
+    <div class="status" id="client-status"></div>
+  </div>
+
+  <div class="panel" id="facts-panel">
+    <h2>This installation</h2>
+    <div class="facts" id="facts"></div>
+  </div>
+
+  <div class="foot">
+    <button class="ghost" id="forget" hidden>Forget the master</button>
+    <button class="ghost" id="restart">Restart InfoShop</button>
+    <button id="done">Done</button>
+  </div>
+
+<script>
+  const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : null;
+
+  const $ = (id) => document.getElementById(id);
+
+  let status = { mode: 'master', master_url: '', client_id: '', token: '', register_no: null, store_id: null, till_name: '', ready: false, lan_address: '', port: 8080 };
+
+  function say(text, kind) {
+    const box = $('client-status');
+    box.textContent = text;
+    box.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function copy(text, button) {
+    const done = () => {
+      const before = button.textContent;
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = before; }, 1200);
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+      return;
+    }
+
+    const field = document.createElement('textarea');
+    field.value = text;
+    document.body.appendChild(field);
+    field.select();
+    try { document.execCommand('copy'); } catch (e) { /* nothing else to try */ }
+    document.body.removeChild(field);
+    done();
+  }
+
+  function showMode(mode) {
+    $('mode-master').classList.toggle('sel', mode === 'master');
+    $('mode-client').classList.toggle('sel', mode === 'client');
+    $('client-panel').classList.toggle('hidden', mode !== 'client');
+  }
+
+  function drawFacts() {
+    const rows = [];
+
+    if (status.mode === 'client') {
+      rows.push('Mode: <b>client</b> (a till)');
+      rows.push('Master: <b>' + (status.master_url || '-') + '</b>');
+      rows.push('Till: <b>' + (status.till_name || '-') + '</b>');
+      rows.push('Till id: <b>' + (status.client_id || '-') + '</b>');
+      rows.push('Token: <b>' + (status.token || '-') + '</b>');
+      rows.push('Invoice counter: <b>' + (status.register_no || '-') + '</b>');
+      rows.push('Store: <b>' + (status.store_id || '-') + '</b>');
+      rows.push(status.ready
+        ? 'The till is connected and ready to sync.'
+        : 'The till is not connected yet - fill in the details above.');
+    } else {
+      rows.push('Mode: <b>master</b> (the shop\'s own server)');
+      rows.push('This installation holds the data. Tills register with it from their own launcher.');
+      rows.push('The tills of the shop use this address: <b>' + (status.lan_address || '-') + '</b>');
+    }
+
+    $('facts').innerHTML = rows.join('<br>');
+    $('forget').hidden = status.mode !== 'client';
+  }
+
+  async function refresh() {
+    if (!invoke) {
+      say('The launcher is not available.', 'bad');
+      return;
+    }
+
+    try {
+      status = await invoke('till_status');
+    } catch (error) {
+      say(String(error), 'bad');
+      return;
+    }
+
+    showMode(status.mode);
+
+    if (status.mode === 'client') {
+      $('master-url').value = status.master_url || '';
+      $('till-name').value = status.till_name || '';
+    }
+
+    drawFacts();
+  }
+
+  async function chooseMode(mode) {
+    showMode(mode);
+
+    if (!invoke) return;
+
+    try {
+      status = await invoke('set_till_mode', { mode: mode });
+      drawFacts();
+      say('Saved. Restart InfoShop to apply it.', 'ok');
+    } catch (error) {
+      say(String(error), 'bad');
+    }
+  }
+
+  async function connect() {
+    if (!invoke) return;
+
+    const button = $('connect');
+    button.disabled = true;
+    say('Talking to the master...', 'busy');
+
+    try {
+      status = await invoke('register_till', {
+        masterUrl: $('master-url').value,
+        tillName: $('till-name').value,
+        email: $('email').value,
+        password: $('password').value
+      });
+
+      showMode('client');
+      drawFacts();
+      $('password').value = '';
+      say('Connected. Restart InfoShop to start syncing.', 'ok');
+    } catch (error) {
+      say(String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function forget() {
+    if (!invoke) return;
+
+    try {
+      status = await invoke('forget_master');
+      showMode('master');
+      drawFacts();
+      say('The master was forgotten.', 'ok');
+    } catch (error) {
+      say(String(error), 'bad');
+    }
+  }
+
+  async function test() {
+    if (!invoke) return;
+
+    say('Asking the master...', 'busy');
+
+    try {
+      const report = await invoke('test_connection');
+      say(report.message, report.ok ? 'ok' : 'bad');
+    } catch (error) {
+      say(String(error), 'bad');
+    }
+  }
+
+  async function sync() {
+    if (!invoke) return;
+
+    const button = $('sync');
+    button.disabled = true;
+    say('Syncing with the master...', 'busy');
+
+    try {
+      const message = await invoke('sync_now');
+      say(message, 'ok');
+    } catch (error) {
+      say(String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function restart() {
+    if (!invoke) return;
+
+    try {
+      await invoke('restart_app');
+    } catch (error) {
+      say(String(error), 'bad');
+    }
+  }
+
+  document.querySelectorAll('input[name=mode]').forEach((input) => {
+    input.addEventListener('change', () => chooseMode(input.value));
+  });
+
+  $('connect').addEventListener('click', connect);
+  $('test').addEventListener('click', test);
+  $('sync').addEventListener('click', sync);
+  $('forget').addEventListener('click', forget);
+  $('restart').addEventListener('click', restart);
+  $('done').addEventListener('click', () => window.close());
+
+  refresh();
+</script>
+</body>
+</html>

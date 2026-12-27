@@ -30,6 +30,8 @@ pub struct Layout {
     pub logs_dir: PathBuf,
     pub env_template: PathBuf,
     pub my_ini: PathBuf,
+    /// The SQLite database of this installation.
+    pub sqlite_path: PathBuf,
     /// Development mode: running straight from `target/release` against the
     /// repo's `resources/` runtimes and the `infoshop` source tree.
     pub dev_mode: bool,
@@ -69,6 +71,7 @@ impl Layout {
                     logs_dir: project.join("data").join("logs"),
                     env_template: project.join("launcher.env"),
                     my_ini: project.join("data").join("my.ini"),
+                    sqlite_path: project.join("data").join("infoshop.sqlite"),
                     dev_mode: true,
                 });
             }
@@ -88,6 +91,7 @@ impl Layout {
             logs_dir: root.join("data").join("logs"),
             env_template: root.join("launcher.env"),
             my_ini: root.join("data").join("my.ini"),
+            sqlite_path: root.join("data").join("infoshop.sqlite"),
             root,
             dev_mode: false,
         }
@@ -107,11 +111,26 @@ impl Layout {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    /// The till configuration: master or client, and the master it talks to.
+    pub fn pos_config_path(&self) -> PathBuf {
+        self.data_dir.join("pos.conf")
+    }
+
+    /// Is the portable MariaDB of this installation there?
+    ///
+    /// MariaDB is not bundled with the SQLite package; it is downloaded when
+    /// a shop switches to MariaDB mode. The "download MariaDB" step of the
+    /// SQLite plan is still open, so nothing calls this yet.
+    #[allow(dead_code)]
+    pub fn mariadb_available(&self) -> bool {
+        self.mariadb_bin.join("mysqld.exe").exists()
+    }
+
+    /// Checks the bundle for the parts the storage mode needs.
+    pub fn validate(&self, storage: crate::pos::DbStorage) -> Result<(), String> {
         let mut missing: Vec<&str> = Vec::new();
         for (path, label) in [
             (&self.php_exe, "php/php.exe"),
-            (&self.mariadb_bin.join("mysqld.exe"), "mariadb/bin/mysqld.exe"),
             (&self.app_dir.join("artisan"), "app/artisan"),
             (&self.env_template, "launcher.env"),
         ] {
@@ -119,11 +138,28 @@ impl Layout {
                 missing.push(label);
             }
         }
-        // The data directory is only required for a shipped bundle; in
-        // development it is created and initialised on the fly.
-        if !self.dev_mode && !self.datadir.exists() {
-            missing.push("data/mysql (database)");
+
+        match storage {
+            crate::pos::DbStorage::Mysql => {
+                if !self.mariadb_bin.join("mysqld.exe").exists() {
+                    missing.push("mariadb/bin/mysqld.exe");
+                }
+
+                // The data directory is only required for a shipped bundle;
+                // in development it is created and initialised on the fly.
+                if !self.dev_mode && !self.datadir.exists() {
+                    missing.push("data/mysql (database)");
+                }
+            }
+            crate::pos::DbStorage::Sqlite => {
+                // The file itself is created on the fly; only the directory
+                // that holds it has to be writable.
+                if let Err(e) = std::fs::create_dir_all(&self.data_dir) {
+                    return Err(format!("cannot create {}: {e}", self.data_dir.display()));
+                }
+            }
         }
+
         if !missing.is_empty() {
             return Err(format!(
                 "missing from the bundle: {}\n\nThe bundle looks incomplete - re-extract the full zip.",

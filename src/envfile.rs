@@ -1,15 +1,22 @@
 //! Generates the runtime files the bundle needs:
 //!   * `app/.env`      - Laravel config with the dynamic ports
 //!   * `data/my.ini`   - MariaDB config with the dynamic port and real paths
+//!                       (MariaDB mode only)
 
 use crate::layout::{Layout, DB_NAME, DB_PASS, DB_USER};
+use crate::pos::{DbStorage, PosConfig};
 use std::path::Path;
 
 /// Writes `app/.env` from `launcher.env`, substituting the port placeholders.
 ///
 /// In development mode the application's own `.env` is left untouched; the
 /// settings are passed to PHP through environment variables instead.
-pub fn write_env(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), String> {
+pub fn write_env(
+    layout: &Layout,
+    db_port: u16,
+    http_port: u16,
+    pos: &PosConfig,
+) -> Result<(), String> {
     if layout.dev_mode {
         return Ok(());
     }
@@ -20,7 +27,86 @@ pub fn write_env(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), St
         .replace("__DB_PORT__", &db_port.to_string())
         .replace("__HTTP_PORT__", &http_port.to_string());
 
-    std::fs::write(layout.app_dir.join(".env"), contents)
+    let env_path = layout.app_dir.join(".env");
+
+    std::fs::write(&env_path, contents).map_err(|e| format!("cannot write app/.env: {e}"))?;
+
+    // The clock of the shop: the timezone in `pos.conf` is the one the
+    // application and its database run in, on the master and on every till.
+    write_timezone(&env_path, &pos.timezone)?;
+
+    // SQLite is a file, and the file lives in data/: the template's MariaDB
+    // credentials have to make way for it. MariaDB mode keeps the template.
+    if pos.db_storage == DbStorage::Sqlite {
+        write_sqlite_db_block(&env_path, layout)?;
+    }
+
+    // The till configuration is not part of the template: it belongs to this
+    // installation and is written on every start.
+    write_pos_block(&env_path, pos)
+}
+
+/// Puts the timezone of the shop into the generated `.env`.
+fn write_timezone(path: &Path, timezone: &str) -> Result<(), String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| format!("cannot read app/.env: {e}"))?;
+
+    let mut lines: Vec<String> = contents
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("APP_TIMEZONE="))
+        .map(|line| line.to_string())
+        .collect();
+
+    lines.push(format!("APP_TIMEZONE={timezone}"));
+
+    std::fs::write(path, lines.join("\n") + "\n")
+        .map_err(|e| format!("cannot write app/.env: {e}"))
+}
+
+/// Replaces the database block of the generated `.env` with the SQLite one.
+fn write_sqlite_db_block(path: &Path, layout: &Layout) -> Result<(), String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| format!("cannot read app/.env: {e}"))?;
+
+    let mut lines: Vec<String> = contents
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("DB_"))
+        .map(|line| line.to_string())
+        .collect();
+
+    lines.push(String::new());
+    lines.push("# --- Database (SQLite, written by the launcher) ---".to_string());
+    lines.push("DB_CONNECTION=sqlite".to_string());
+    lines.push(format!(
+        "DB_DATABASE=\"{}\"",
+        layout
+            .sqlite_path
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    ));
+    lines.push("DB_FOREIGN_KEYS=true".to_string());
+
+    std::fs::write(path, lines.join("\n") + "\n")
+        .map_err(|e| format!("cannot write app/.env: {e}"))
+}
+
+/// Writes the till configuration into the generated `.env`.
+fn write_pos_block(path: &Path, pos: &PosConfig) -> Result<(), String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| format!("cannot read app/.env: {e}"))?;
+
+    let mut lines: Vec<String> = contents
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("POS_"))
+        .map(|line| line.to_string())
+        .collect();
+
+    lines.push(String::new());
+    lines.push("# --- InfoShop POS (written by the launcher) ---".to_string());
+
+    for (key, value) in pos.env_pairs() {
+        lines.push(format!("{key}=\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")));
+    }
+
+    std::fs::write(path, lines.join("\n") + "\n")
         .map_err(|e| format!("cannot write app/.env: {e}"))
 }
 
@@ -28,17 +114,38 @@ pub fn write_env(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), St
 /// Passing them explicitly keeps the launcher independent of any `.env` on
 /// disk (development mode reuses the developer's own `.env` for everything
 /// else).
-pub fn runtime_env(db_port: u16, http_port: u16) -> Vec<(String, String)> {
-    let pairs = [
+pub fn runtime_env(
+    layout: &Layout,
+    db_port: u16,
+    http_port: u16,
+    pos: &PosConfig,
+) -> Vec<(String, String)> {
+    let mut pairs: Vec<(&str, String)> = vec![
         ("APP_ENV", "production".to_string()),
         ("APP_DEBUG", "false".to_string()),
         ("APP_URL", format!("http://127.0.0.1:{http_port}")),
-        ("DB_CONNECTION", "mysql".to_string()),
-        ("DB_HOST", "127.0.0.1".to_string()),
-        ("DB_PORT", db_port.to_string()),
-        ("DB_DATABASE", DB_NAME.to_string()),
-        ("DB_USERNAME", DB_USER.to_string()),
-        ("DB_PASSWORD", DB_PASS.to_string()),
+        // The clock of the shop. Every machine runs in the same zone so the
+        // same sale falls on the same day on the till and on the master.
+        ("APP_TIMEZONE", pos.timezone.clone()),
+    ];
+
+    match pos.db_storage {
+        DbStorage::Sqlite => {
+            pairs.push(("DB_CONNECTION", "sqlite".to_string()));
+            pairs.push(("DB_DATABASE", layout.sqlite_path.to_string_lossy().into_owned()));
+            pairs.push(("DB_FOREIGN_KEYS", "true".to_string()));
+        }
+        DbStorage::Mysql => {
+            pairs.push(("DB_CONNECTION", "mysql".to_string()));
+            pairs.push(("DB_HOST", "127.0.0.1".to_string()));
+            pairs.push(("DB_PORT", db_port.to_string()));
+            pairs.push(("DB_DATABASE", DB_NAME.to_string()));
+            pairs.push(("DB_USERNAME", DB_USER.to_string()));
+            pairs.push(("DB_PASSWORD", DB_PASS.to_string()));
+        }
+    }
+
+    pairs.extend([
         ("SESSION_DRIVER", "file".to_string()),
         ("SESSION_SECURE_COOKIE", "false".to_string()),
         ("SESSION_SAME_SITE", "lax".to_string()),
@@ -47,11 +154,18 @@ pub fn runtime_env(db_port: u16, http_port: u16) -> Vec<(String, String)> {
         // The launcher serves with docroot = public/, so image URLs must not
         // carry the cPanel-style "public/" prefix.
         ("PUBLIC_PATH_PREFIX", String::new()),
-    ];
-    pairs
+    ]);
+
+    let mut all: Vec<(String, String)> = pairs
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
-        .collect()
+        .collect();
+
+    // The till configuration also comes through the environment, so a
+    // development tree (which keeps its own .env) sees it as well.
+    all.extend(pos.env_pairs());
+
+    all
 }
 
 pub fn write_my_ini(layout: &Layout, db_port: u16) -> Result<(), String> {

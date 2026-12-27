@@ -86,7 +86,7 @@ Get-ChildItem $mariaDir -Recurse -Include *.pdb, *.lib -File | Remove-Item -Forc
 $phpExe = Join-Path $phpDir 'php.exe'
 if (-not (Test-Path $phpExe)) { throw "php.exe not found in $phpDir" }
 
-$extensions = @('curl', 'fileinfo', 'gd', 'intl', 'mbstring', 'openssl', 'pdo_mysql', 'zip')
+$extensions = @('curl', 'fileinfo', 'gd', 'intl', 'mbstring', 'openssl', 'pdo_mysql', 'pdo_sqlite', 'sqlite3', 'zip')
 $extLines = foreach ($e in $extensions) {
     if (Test-Path (Join-Path $phpDir "ext\php_$e.dll")) { "extension=$e" }
 }

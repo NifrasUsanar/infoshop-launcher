@@ -1,6 +1,7 @@
 //! Starts and stops the bundled MariaDB and PHP processes.
 
 use crate::layout::{Layout, DB_NAME, DB_PASS, DB_ROOT_PASS, DB_USER};
+use crate::pos::{PosConfig, PosMode};
 use crate::util::{self, log};
 use std::fs::OpenOptions;
 use std::os::windows::process::CommandExt;
@@ -17,8 +18,141 @@ pub struct Servers {
     php: Option<Child>,
 }
 
+/// Stops a MariaDB that an earlier run left behind.
+///
+/// When the launcher is killed, its database keeps running and holds the data
+/// directory; the next start would fail with "the data file must be writable".
+/// The leftover server is asked to shut down first, so that it can finish
+/// writing, and is killed when it does not.
+pub fn stop_leftover_mysql(layout: &Layout) {
+    let Some((pid_file, pid)) = leftover_pid(layout) else {
+        return;
+    };
+
+    if !process_alive(pid) {
+        // The process is gone; only the file is left over.
+        let _ = std::fs::remove_file(&pid_file);
+        return;
+    }
+
+    log(&format!(
+        "a MariaDB from an earlier run is still running (process {pid}) - stopping it"
+    ));
+
+    // Ask it to shut down cleanly, on the port it was started with.
+    if let Some(port) = port_from_my_ini(layout) {
+        let admin = layout.mariadb_bin.join("mysqladmin.exe");
+        let _ = Command::new(admin)
+            .args([
+                "--skip-ssl",
+                "-h",
+                "127.0.0.1",
+                "-P",
+                &port.to_string(),
+                "-u",
+                "root",
+                &format!("-p{DB_ROOT_PASS}"),
+                "shutdown",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    // Give it a few seconds to exit.
+    for _ in 0..20 {
+        if !process_alive(pid) {
+            let _ = std::fs::remove_file(&pid_file);
+            log("the leftover MariaDB has stopped");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    // It did not want to stop: kill it.
+    let _ = Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = std::fs::remove_file(&pid_file);
+    log("the leftover MariaDB was killed");
+}
+
+/// The pid file of a MariaDB in the data directory, with the process id.
+fn leftover_pid(layout: &Layout) -> Option<(std::path::PathBuf, u32)> {
+    let entries = std::fs::read_dir(&layout.datadir).ok()?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+
+        if path.extension().and_then(|e| e.to_str()) != Some("pid") {
+            continue;
+        }
+
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            if let Ok(pid) = contents.trim().parse::<u32>() {
+                return Some((path, pid));
+            }
+        }
+    }
+
+    None
+}
+
+/// The port the last MariaDB of this installation was started with.
+fn port_from_my_ini(layout: &Layout) -> Option<u16> {
+    let contents = std::fs::read_to_string(&layout.my_ini).ok()?;
+
+    for line in contents.lines() {
+        let line = line.trim();
+
+        if let Some(port) = line.strip_prefix("port=") {
+            if let Ok(port) = port.trim().parse::<u16>() {
+                return Some(port);
+            }
+        }
+    }
+
+    None
+}
+
+/// Is this process still running?
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+
+        if handle.is_null() {
+            return false;
+        }
+
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+
+        ok && code == STILL_ACTIVE as u32
+    }
+}
+
 impl Servers {
-    pub fn start(layout: &Layout, db_port: u16, http_port: u16) -> Result<Self, String> {
+    pub fn start(
+        layout: &Layout,
+        db_port: u16,
+        http_port: u16,
+        bind_address: &str,
+        pos: &PosConfig,
+    ) -> Result<Self, String> {
         let mut servers = Servers {
             layout: layout.clone(),
             db_port,
@@ -28,7 +162,7 @@ impl Servers {
         };
 
         servers.start_mysql()?;
-        servers.start_php()?;
+        servers.start_php(bind_address, pos)?;
         Ok(servers)
     }
 
@@ -69,10 +203,10 @@ impl Servers {
         Ok(())
     }
 
-    fn start_php(&mut self) -> Result<(), String> {
+    fn start_php(&mut self, bind_address: &str, pos: &PosConfig) -> Result<(), String> {
         let out = log_file(&self.layout.logs_dir.join("php.out.log"));
         let err = log_file(&self.layout.logs_dir.join("php.err.log"));
-        let addr = format!("127.0.0.1:{}", self.http_port);
+        let addr = format!("{bind_address}:{}", self.http_port);
         log(&format!("starting PHP on {addr}"));
 
         let mut cmd = Command::new(&self.layout.php_exe);
@@ -83,7 +217,14 @@ impl Servers {
             .stderr(Stdio::from(err))
             .creation_flags(CREATE_NO_WINDOW);
 
-        for (key, value) in crate::envfile::runtime_env(self.db_port, self.http_port) {
+        // A master serves the tills as well as its own window. The built-in
+        // server takes one request at a time, so it gets a few workers to
+        // answer the tills while the shop keeps working.
+        if pos.mode == PosMode::Master {
+            cmd.env("PHP_CLI_SERVER_WORKERS", "4");
+        }
+
+        for (key, value) in crate::envfile::runtime_env(&self.layout, self.db_port, self.http_port, pos) {
             cmd.env(key, value);
         }
 

@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>InfoShop POS - setup</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --line: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #4ade80;
+      --bad: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      user-select: none;
+      overflow: auto;
+    }
+    h1 { font-size: 20px; margin: 0; font-weight: 600; }
+    h2 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+    .lead { color: var(--muted); margin: -6px 0 0; line-height: 1.45; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modes { display: flex; flex-direction: column; gap: 8px; }
+    .mode {
+      display: flex; gap: 10px; align-items: flex-start;
+      border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+      cursor: pointer;
+    }
+    .mode:hover { border-color: #475569; }
+    .mode.sel { border-color: var(--accent); background: rgba(56, 189, 248, .08); }
+    .mode input { margin-top: 2px; accent-color: var(--accent); }
+    .mode b { font-weight: 600; }
+    .mode span { color: var(--muted); display: block; margin-top: 2px; line-height: 1.4; }
+    label.field { display: flex; flex-direction: column; gap: 5px; }
+    label.field span { color: var(--muted); font-size: 12px; }
+    input[type=text], input[type=password], input[type=email] {
+      background: #0b1220; color: var(--text);
+      border: 1px solid var(--line); border-radius: 7px;
+      padding: 9px 11px; font-size: 14px; font-family: inherit;
+      user-select: text;
+    }
+    input:focus { outline: none; border-color: var(--accent); }
+    .row { display: flex; gap: 10px; }
+    .row > * { flex: 1; }
+    button {
+      background: var(--accent); color: #06283a; border: none; border-radius: 7px;
+      padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+      font-family: inherit;
+    }
+    button:hover { filter: brightness(1.08); }
+    button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+    button.ghost:hover { border-color: var(--muted); }
+    button.small { padding: 6px 12px; font-size: 13px; }
+    button:disabled { opacity: .55; cursor: default; }
+    .status { min-height: 20px; font-size: 13px; line-height: 1.45; }
+    .status.ok { color: var(--ok); }
+    .status.bad { color: var(--bad); }
+    .status.busy { color: var(--accent); }
+    .facts { color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+    .facts b { color: var(--text); font-weight: 600; }
+    .value {
+      font-family: Consolas, ui-monospace, monospace;
+      background: #0b1220; border: 1px solid var(--line); border-radius: 6px;
+      padding: 7px 9px; color: var(--text); font-size: 13px;
+      user-select: text; word-break: break-all;
+    }
+    .copier { display: flex; gap: 8px; align-items: center; }
+    .copier .value { flex: 1; }
+    .foot { display: flex; gap: 10px; margin-top: auto; }
+    .foot button { flex: 1; }
+    .hidden { display: none !important; }
+    .note { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div>
+    <h1>Welcome to InfoShop POS</h1>
+    <p class="lead">Is this computer the shop's own server, or a till that mirrors one?</p>
+  </div>
+
+  <div class="panel">
+    <div class="modes">
+      <label class="mode" id="mode-master">
+        <input type="radio" name="mode" value="master" />
+        <span>
+          <b>This is the master (standalone)</b>
+          <span>The shop's own server. It holds the data; the tills of the shop sync with it.</span>
+        </span>
+      </label>
+      <label class="mode" id="mode-client">
+        <input type="radio" name="mode" value="client" />
+        <span>
+          <b>This is a till (client)</b>
+          <span>Mirrors a master and keeps selling when the master cannot be reached.</span>
+        </span>
+      </label>
+    </div>
+  </div>
+
+  <!-- What the master needs to tell the shop -->
+  <div class="panel hidden" id="master-panel">
+    <h2>How the tills find this master</h2>
+    <p class="note">Give this address to the tills of the shop. If Windows asks whether
+      PHP may be allowed through the firewall, say yes - only for private networks.</p>
+    <div class="copier">
+      <div class="value" id="lan-address">-</div>
+      <button class="ghost small" id="copy-address">Copy</button>
+    </div>
+    <div class="facts" id="master-facts"></div>
+    <button id="finish-master">This is the master - finish</button>
+    <button class="ghost" id="restart-master">Restart InfoShop</button>
+    <div class="status" id="master-status"></div>
+  </div>
+
+  <!-- What a till needs to reach its master -->
+  <div class="panel hidden" id="client-panel">
+    <h2>Connect to a master</h2>
+    <label class="field">
+      <span>Address of the master</span>
+      <input type="text" id="master-url" placeholder="http://192.168.1.10:8080" />
+    </label>
+    <label class="field">
+      <span>Name of this till</span>
+      <input type="text" id="till-name" placeholder="Till 1" />
+    </label>
+    <div class="row">
+      <label class="field">
+        <span>Your account on the master</span>
+        <input type="text" id="email" placeholder="admin@example.com" />
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="password" placeholder="••••••••" />
+      </label>
+    </div>
+    <div class="row">
+      <button id="connect">Connect to the master</button>
+      <button class="ghost" id="test">Test the connection</button>
+    </div>
+    <div class="status" id="client-status"></div>
+  </div>
+
+  <!-- What the till got from the master -->
+  <div class="panel hidden" id="result-panel">
+    <h2>This till is registered</h2>
+    <p class="note">Keep these values: they are what the till needs to talk to the master.</p>
+    <label class="field">
+      <span>Till id</span>
+      <div class="copier">
+        <div class="value" id="result-client-id">-</div>
+        <button class="ghost small" id="copy-client-id">Copy</button>
+      </div>
+    </label>
+    <label class="field">
+      <span>Token</span>
+      <div class="copier">
+        <div class="value" id="result-token">-</div>
+        <button class="ghost small" id="copy-token">Copy</button>
+      </div>
+    </label>
+    <div class="facts" id="result-facts"></div>
+    <button id="restart">Restart InfoShop</button>
+  </div>
+
+  <div class="foot">
+    <button class="ghost" id="open-setup">Till setup</button>
+    <button id="done">Done</button>
+  </div>
+
+<script>
+  const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : null;
+
+  const $ = (id) => document.getElementById(id);
+
+  let info = { chosen: false, lan_address: '', port: 8080, master_url: '', till_name: '' };
+  let choice = '';
+
+  function say(box, text, kind) {
+    const element = $(box);
+    element.textContent = text;
+    element.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function showChoice(choice) {
+    $('mode-master').classList.toggle('sel', choice === 'master');
+    $('mode-client').classList.toggle('sel', choice === 'client');
+    $('master-panel').classList.toggle('hidden', choice !== 'master');
+    $('client-panel').classList.toggle('hidden', choice !== 'client');
+  }
+
+  function copy(text, button) {
+    const done = () => {
+      const before = button.textContent;
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = before; }, 1200);
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+      return;
+    }
+
+    // Older windows: put the text in a field and let the user copy it.
+    const field = document.createElement('textarea');
+    field.value = text;
+    document.body.appendChild(field);
+    field.select();
+    try { document.execCommand('copy'); } catch (e) { /* nothing else to try */ }
+    document.body.removeChild(field);
+    done();
+  }
+
+  async function refresh() {
+    if (!invoke) {
+      say('client-status', 'The launcher is not available.', 'bad');
+      return;
+    }
+
+    try {
+      info = await invoke('wizard_info');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+      return;
+    }
+
+    $('lan-address').textContent = info.lan_address || '-';
+    $('master-facts').innerHTML =
+      'The tills of the shop use this address to find the master.<br>' +
+      'The master keeps the data of the shop; every till mirrors it.';
+
+    if (info.master_url) $('master-url').value = info.master_url;
+    if (info.till_name) $('till-name').value = info.till_name;
+
+    if (!choice) {
+      choice = info.chosen ? (info.master_url ? 'client' : 'master') : '';
+      showChoice(choice);
+    }
+  }
+
+  async function connect() {
+    if (!invoke) return;
+
+    const button = $('connect');
+    button.disabled = true;
+    say('client-status', 'Talking to the master...', 'busy');
+
+    try {
+      const result = await invoke('wizard_connect', {
+        masterUrl: $('master-url').value,
+        tillName: $('till-name').value,
+        email: $('email').value,
+        password: $('password').value
+      });
+
+      $('password').value = '';
+      $('result-client-id').textContent = result.client_id;
+      $('result-token').textContent = result.token;
+      $('result-facts').innerHTML =
+        'Master: <b>' + (result.master_url || '-') + '</b><br>' +
+        'Till: <b>' + (result.till_name || '-') + '</b><br>' +
+        'Store: <b>' + (result.store_name || result.store_id) + '</b><br>' +
+        'Invoice counter: <b>' + result.register_no + '</b>';
+
+      $('result-panel').classList.remove('hidden');
+      say('client-status', 'Connected. Restart InfoShop to start syncing.', 'ok');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function test() {
+    if (!invoke) return;
+
+    say('client-status', 'Asking the master...', 'busy');
+
+    try {
+      const report = await invoke('test_connection');
+      say('client-status', report.message, report.ok ? 'ok' : 'bad');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+    }
+  }
+
+  async function restart() {
+    if (!invoke) return;
+    try { await invoke('restart_app'); } catch (error) { /* the launcher is on its way out */ }
+  }
+
+  async function finishMaster() {
+    if (!invoke) return;
+
+    try {
+      await invoke('wizard_finish_master');
+      say('master-status', 'This installation is the master. Restart InfoShop to apply it.', 'ok');
+      $('finish-master').disabled = true;
+    } catch (error) {
+      say('master-status', String(error), 'bad');
+    }
+  }
+
+  document.querySelectorAll('input[name=mode]').forEach((input) => {
+    input.addEventListener('change', () => {
+      choice = input.value;
+      showChoice(choice);
+    });
+  });
+
+  $('connect').addEventListener('click', connect);
+  $('test').addEventListener('click', test);
+  $('finish-master').addEventListener('click', finishMaster);
+  $('restart').addEventListener('click', restart);
+  $('restart-master').addEventListener('click', restart);
+
+  $('copy-address').addEventListener('click', (event) => copy($('lan-address').textContent, event.target));
+  $('copy-client-id').addEventListener('click', (event) => copy($('result-client-id').textContent, event.target));
+  $('copy-token').addEventListener('click', (event) => copy($('result-token').textContent, event.target));
+
+  $('open-setup').addEventListener('click', async () => {
+    if (!invoke) return;
+    try { await invoke('open_till_setup'); } catch (error) { /* the window may already be there */ }
+  });
+
+  $('done').addEventListener('click', () => window.close());
+
+  refresh();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@
 
 use crate::envfile;
 use crate::layout::{Layout, DB_NAME, DB_ROOT_PASS};
+use crate::pos::PosConfig;
 use crate::util::log;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -55,7 +56,12 @@ pub fn init_datadir(layout: &Layout) -> Result<(), String> {
 }
 
 /// Makes sure the database, its user and the schema exist (dev mode only).
-pub fn ensure_database(layout: &Layout, db_port: u16, http_port: u16) -> Result<(), String> {
+pub fn ensure_database(
+    layout: &Layout,
+    db_port: u16,
+    http_port: u16,
+    pos: &PosConfig,
+) -> Result<(), String> {
     let mysql = layout.mariadb_bin.join("mysql.exe");
 
     // Create database + application user (idempotent).
@@ -109,16 +115,20 @@ pub fn ensure_database(layout: &Layout, db_port: u16, http_port: u16) -> Result<
         .map_err(|e| format!("could not query the database: {e}"))?;
 
     let migrated = String::from_utf8_lossy(&check.stdout).trim() != "0";
+
+    // Migrations are idempotent, so they always run: a development database
+    // must pick up the migrations added since the last start.
+    log("dev: migrating database...");
+    run_artisan(layout, db_port, http_port, pos, &["migrate", "--force"])?;
+
     if migrated {
         log("dev: database already migrated");
         return Ok(());
     }
 
-    // Fresh dev database: migrate + seed through the app's own artisan.
-    log("dev: migrating database...");
-    run_artisan(layout, db_port, http_port, &["migrate", "--force"])?;
+    // Fresh dev database: seed it through the app's own artisan.
     log("dev: seeding database...");
-    run_artisan(layout, db_port, http_port, &["db:seed", "--force"])?;
+    run_artisan(layout, db_port, http_port, pos, &["db:seed", "--force"])?;
     log("dev: database ready");
     Ok(())
 }
@@ -147,13 +157,14 @@ fn run_artisan(
     layout: &Layout,
     db_port: u16,
     http_port: u16,
+    pos: &PosConfig,
     args: &[&str],
 ) -> Result<(), String> {
     let mut cmd = Command::new(&layout.php_exe);
     cmd.arg(layout.app_dir.join("artisan"));
     cmd.args(args);
     cmd.current_dir(&layout.app_dir);
-    for (key, value) in envfile::runtime_env(db_port, http_port) {
+    for (key, value) in envfile::runtime_env(layout, db_port, http_port, pos) {
         cmd.env(key, value);
     }
     cmd.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);

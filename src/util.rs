@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Mutex;
@@ -37,6 +37,19 @@ pub fn port_open(port: u16, timeout: Duration) -> bool {
     }
 }
 
+/// Is this port free on every interface?
+///
+/// Windows lets a program bind 0.0.0.0 while another program holds the same
+/// port on 127.0.0.1 - the other program keeps the connections to the
+/// loopback. So both have to be looked at.
+pub fn port_free(port: u16) -> bool {
+    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        return false;
+    }
+
+    TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
 /// Wait until the web server answers (any HTTP status line counts).
 pub fn http_ready(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
@@ -59,6 +72,34 @@ pub fn http_ready(port: u16, timeout: Duration) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The address other machines on the network can reach this one at.
+///
+/// The trick is to bind a UDP socket to every interface and "connect" it to a
+/// public address: the kernel only has to pick the route, so nothing is sent
+/// and no internet connection is needed. The address it hands back is the one
+/// the network would use for this machine.
+pub fn lan_ip() -> Option<String> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("8.8.8.8", 80)).ok()?;
+
+    let address = socket.local_addr().ok()?;
+    let ip = address.ip();
+
+    if ip.is_unspecified() || ip.is_loopback() {
+        None
+    } else {
+        Some(ip.to_string())
+    }
+}
+
+/// The address a till on the network should use to reach this master.
+pub fn lan_address(port: u16) -> String {
+    match lan_ip() {
+        Some(ip) => format!("http://{ip}:{port}"),
+        None => format!("http://127.0.0.1:{port}"),
     }
 }
 
