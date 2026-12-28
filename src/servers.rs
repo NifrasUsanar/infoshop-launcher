@@ -161,7 +161,15 @@ impl Servers {
             php: None,
         };
 
-        servers.start_mysql()?;
+        // Only a MariaDB installation needs the database server. A SQLite
+        // installation keeps its data in a file and must not wait for a
+        // server that is never started.
+        if pos.db_storage == crate::pos::DbStorage::Mysql {
+            servers.start_mysql()?;
+        } else {
+            log("this installation keeps its data in a SQLite file - MariaDB is not started");
+        }
+
         servers.start_php(bind_address, pos)?;
         Ok(servers)
     }
@@ -217,9 +225,9 @@ impl Servers {
             .stderr(Stdio::from(err))
             .creation_flags(CREATE_NO_WINDOW);
 
-        // A master serves the tills as well as its own window. The built-in
+        // A master serves the counters as well as its own window. The built-in
         // server takes one request at a time, so it gets a few workers to
-        // answer the tills while the shop keeps working.
+        // answer the counters while the shop keeps working.
         if pos.mode == PosMode::Master {
             cmd.env("PHP_CLI_SERVER_WORKERS", "4");
         }

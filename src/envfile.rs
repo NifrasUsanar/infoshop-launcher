@@ -5,6 +5,7 @@
 
 use crate::layout::{Layout, DB_NAME, DB_PASS, DB_USER};
 use crate::pos::{DbStorage, PosConfig};
+use crate::util;
 use std::path::Path;
 
 /// Writes `app/.env` from `launcher.env`, substituting the port placeholders.
@@ -32,7 +33,7 @@ pub fn write_env(
     std::fs::write(&env_path, contents).map_err(|e| format!("cannot write app/.env: {e}"))?;
 
     // The clock of the shop: the timezone in `pos.conf` is the one the
-    // application and its database run in, on the master and on every till.
+    // application and its database run in, on the master and on every counter.
     write_timezone(&env_path, &pos.timezone)?;
 
     // SQLite is a file, and the file lives in data/: the template's MariaDB
@@ -41,9 +42,30 @@ pub fn write_env(
         write_sqlite_db_block(&env_path, layout)?;
     }
 
-    // The till configuration is not part of the template: it belongs to this
+    // The counter configuration is not part of the template: it belongs to this
     // installation and is written on every start.
-    write_pos_block(&env_path, pos)
+    write_pos_block(&env_path, pos, http_port)
+}
+
+/// Rewrites the parts of the generated `.env` that come from `data/pos.conf`.
+///
+/// The running PHP server reads `.env` on every request, so calling this after
+/// a setup change makes the new certificate setting or timezone apply without
+/// restarting the launcher. A development tree keeps its own `.env`; there the
+/// settings travel through the process environment instead.
+pub fn sync_env(layout: &Layout, pos: &PosConfig, http_port: u16) -> Result<(), String> {
+    if layout.dev_mode {
+        return Ok(());
+    }
+
+    let env_path = layout.app_dir.join(".env");
+
+    if !env_path.exists() {
+        return Ok(());
+    }
+
+    write_timezone(&env_path, &pos.timezone)?;
+    write_pos_block(&env_path, pos, http_port)
 }
 
 /// Puts the timezone of the shop into the generated `.env`.
@@ -89,8 +111,8 @@ fn write_sqlite_db_block(path: &Path, layout: &Layout) -> Result<(), String> {
         .map_err(|e| format!("cannot write app/.env: {e}"))
 }
 
-/// Writes the till configuration into the generated `.env`.
-fn write_pos_block(path: &Path, pos: &PosConfig) -> Result<(), String> {
+/// Writes the counter configuration into the generated `.env`.
+fn write_pos_block(path: &Path, pos: &PosConfig, http_port: u16) -> Result<(), String> {
     let contents = std::fs::read_to_string(path).map_err(|e| format!("cannot read app/.env: {e}"))?;
 
     let mut lines: Vec<String> = contents
@@ -106,6 +128,12 @@ fn write_pos_block(path: &Path, pos: &PosConfig) -> Result<(), String> {
         lines.push(format!("{key}=\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")));
     }
 
+    // The address the counters of the shop reach this machine at. The setup
+    // codes of the Counters page carry it (unless the shop owner set a public
+    // address there). A counter binds to 127.0.0.1, so it only reads it as the
+    // default it would show.
+    lines.push(format!("POS_SHOP_URL=\"{}\"", util::lan_address(http_port)));
+
     std::fs::write(path, lines.join("\n") + "\n")
         .map_err(|e| format!("cannot write app/.env: {e}"))
 }
@@ -120,14 +148,22 @@ pub fn runtime_env(
     http_port: u16,
     pos: &PosConfig,
 ) -> Vec<(String, String)> {
+    let dev_mode = layout.dev_mode;
+
     let mut pairs: Vec<(&str, String)> = vec![
         ("APP_ENV", "production".to_string()),
         ("APP_DEBUG", "false".to_string()),
         ("APP_URL", format!("http://127.0.0.1:{http_port}")),
-        // The clock of the shop. Every machine runs in the same zone so the
-        // same sale falls on the same day on the till and on the master.
-        ("APP_TIMEZONE", pos.timezone.clone()),
     ];
+
+    // The clock of the shop. Every machine runs in the same zone so the same
+    // sale falls on the same day on the counter and on the master. In a bundle
+    // `.env` carries it (see `sync_env`) so a changed setting is read on the
+    // next request; in development the application's `.env` is left alone and
+    // the environment has to carry it.
+    if dev_mode {
+        pairs.push(("APP_TIMEZONE", pos.timezone.clone()));
+    }
 
     match pos.db_storage {
         DbStorage::Sqlite => {
@@ -161,9 +197,13 @@ pub fn runtime_env(
         .map(|(k, v)| (k.to_string(), v))
         .collect();
 
-    // The till configuration also comes through the environment, so a
-    // development tree (which keeps its own .env) sees it as well.
-    all.extend(pos.env_pairs());
+    if dev_mode {
+        // A development tree keeps its own `.env`: the launcher passes the
+        // counter configuration and the startup address through the
+        // environment instead.
+        all.push(("POS_SHOP_URL".to_string(), util::lan_address(http_port)));
+        all.extend(pos.env_pairs());
+    }
 
     all
 }

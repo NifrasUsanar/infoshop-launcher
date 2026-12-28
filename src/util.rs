@@ -95,11 +95,31 @@ pub fn lan_ip() -> Option<String> {
     }
 }
 
-/// The address a till on the network should use to reach this master.
+/// The address a counter on the network should use to reach this master.
 pub fn lan_address(port: u16) -> String {
     match lan_ip() {
         Some(ip) => format!("http://{ip}:{port}"),
         None => format!("http://127.0.0.1:{port}"),
+    }
+}
+
+/// Opens `url` in the user's default browser.
+pub fn open_browser(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+
+    if result as isize <= 32 {
+        log(&format!("cannot open the browser at {url}"));
     }
 }
 

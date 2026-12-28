@@ -1,13 +1,24 @@
-//! The till setup: a client registers itself with its master.
+//! The counter setup: a client registers itself with its master.
 //!
 //! The launcher calls the master's `POST /api/clients/register` once and
-//! stores the answer: the till's id, the register it invoices under, the
+//! stores the answer: the counter's id, the register it invoices under, the
 //! store it sells in and the token that authenticates the sync calls.
 
 use crate::http::{self, Response};
 use crate::pos::PosConfig;
+use serde::Serialize;
 
-/// What the master told us about this till.
+/// Does the counter ask for a counter that already exists, or for a new one?
+#[derive(Debug, Clone, Copy)]
+pub enum Claim<'a> {
+    /// Keep this counter - it may already exist on the master, with its
+    /// invoice series.
+    Keep(&'a str),
+    /// Let the master allocate a fresh counter with its own invoice series.
+    New,
+}
+
+/// What the master told us about this counter.
 #[derive(Debug)]
 pub struct Registration {
     pub client_id: String,
@@ -17,18 +28,98 @@ pub struct Registration {
     pub token: String,
 }
 
-/// Registers this till with the master and returns what it needs.
+/// A counter of the shop, as the master told us about it.
+#[derive(Debug, Clone, Serialize)]
+pub struct MasterCounter {
+    /// The id of the counter - the counter claims it and keeps its invoice numbers.
+    pub client_id: String,
+    /// The name the shop gave the counter.
+    pub label: String,
+    /// The invoice counter the counter invoices under.
+    pub register_no: u64,
+    /// Whether the counter is on the books.
+    pub status: String,
+    /// Does the counter have a token of its own?
+    pub has_token: bool,
+}
+
+/// The counters of the shop, so one of them can be picked.
+///
+/// The launcher asks the master before it registers: the shop owner then
+/// puts the counter on a counter that already exists - which keeps its invoice
+/// numbers - or lets the master allocate a new one.
+pub fn list_counters(master_url: &str, email: &str, password: &str) -> Result<Vec<MasterCounter>, String> {
+    let master_url = normalise(master_url)?;
+
+    if email.trim().is_empty() || password.is_empty() {
+        return Err("The master asks for an account and a password.".into());
+    }
+
+    let fields = vec![("email", email.trim()), ("password", password)];
+
+    let response = http::post_json(
+        &format!("{master_url}/api/clients/tills"),
+        &http::json_object(&fields),
+    )?;
+
+    if response.status != 200 {
+        let message = http::json_field(&response.body, "message")
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!("The master refused the request (status {})", response.status)
+            });
+
+        return Err(message);
+    }
+
+    parse_counters(&response.body)
+}
+
+/// Reads the counters out of the master's answer.
+pub fn parse_counters(body: &str) -> Result<Vec<MasterCounter>, String> {
+    let mut counters = Vec::new();
+
+    for object in http::json_array(body, "tills") {
+        let client_id = http::json_field_in(&object, "client_id")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("The master sent a counter without an id.")?;
+
+        let label = http::json_field_in(&object, "label").unwrap_or_default();
+
+        let register_no = http::json_field_in(&object, "register_no")
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let status = http::json_field_in(&object, "status").unwrap_or_default();
+
+        let has_token = http::json_field_in(&object, "has_token")
+            .map(|value| value.trim() == "true")
+            .unwrap_or(false);
+
+        counters.push(MasterCounter {
+            client_id,
+            label,
+            register_no,
+            status,
+            has_token,
+        });
+    }
+
+    Ok(counters)
+}
+
+/// Registers this counter with the master and returns what it needs.
 pub fn register(
     master_url: &str,
-    till_name: &str,
+    counter_name: &str,
     email: &str,
     password: &str,
-    known_client_id: Option<&str>,
+    claim: Claim<'_>,
 ) -> Result<Registration, String> {
     let master_url = normalise(master_url)?;
 
-    if till_name.trim().is_empty() {
-        return Err("Give the till a name.".into());
+    if counter_name.trim().is_empty() {
+        return Err("Give the counter a name.".into());
     }
 
     if email.trim().is_empty() || password.is_empty() {
@@ -51,12 +142,14 @@ pub fn register(
     }
 
     let mut fields: Vec<(&str, &str)> = vec![
-        ("name", till_name.trim()),
+        ("name", counter_name.trim()),
         ("email", email.trim()),
         ("password", password),
     ];
 
-    if let Some(client_id) = known_client_id {
+    // Only a counter that claims an existing one sends its id. A new counter
+    // leaves the field out, so the master allocates a fresh register.
+    if let Claim::Keep(client_id) = claim {
         if !client_id.trim().is_empty() {
             fields.push(("client_id", client_id.trim()));
         }
@@ -107,30 +200,21 @@ fn parse(response: &Response) -> Result<Registration, String> {
     })
 }
 
-/// Stores the answer in the till's configuration.
-pub fn apply(config: &mut PosConfig, master_url: &str, registration: &Registration, till_name: &str) {
+/// Stores the answer in the counter's configuration.
+pub fn apply(config: &mut PosConfig, master_url: &str, registration: &Registration, counter_name: &str) {
     config.mode = crate::pos::PosMode::Client;
+    config.mode_chosen = true;
     config.master_url = Some(normalise(master_url).unwrap_or_else(|_| master_url.to_string()));
     config.client_token = Some(registration.token.clone());
     config.client_id = Some(registration.client_id.clone());
     config.register_no = Some(registration.register_no);
     config.store_id = Some(registration.store_id);
-    config.till_name = Some(till_name.trim().to_string());
+    config.counter_name = Some(counter_name.trim().to_string());
 }
 
 /// The address of the master, without a trailing slash.
 fn normalise(master_url: &str) -> Result<String, String> {
-    let url = master_url.trim();
-
-    if url.is_empty() {
-        return Err("Give the address of the master.".into());
-    }
-
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("The address of the master must start with http:// or https://.".into());
-    }
-
-    Ok(url.trim_end_matches('/').to_string())
+    crate::pos::normalise_master_url(master_url)
 }
 
 #[cfg(test)]
@@ -142,8 +226,15 @@ mod tests {
 
     /// A master that answers like the real one.
     fn mock_master(answer: &'static str) -> String {
+        mock_master_capturing(answer).0
+    }
+
+    /// A master that answers like the real one and keeps the requests it got.
+    fn mock_master_capturing(answer: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("cannot bind");
         let port = listener.local_addr().unwrap().port();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&requests);
 
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -184,6 +275,12 @@ mod tests {
                 let text = String::from_utf8_lossy(&request).to_string();
                 let is_health = text.starts_with("GET /api/sync/health");
 
+                if !is_health {
+                    if let Ok(mut guard) = sink.lock() {
+                        guard.push(text.clone());
+                    }
+                }
+
                 let body = if is_health {
                     "{\"status\":\"ok\"}".to_string()
                 } else {
@@ -209,17 +306,42 @@ mod tests {
             }
         });
 
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), requests)
     }
 
     #[test]
-    fn a_till_registers_with_its_master() {
+    fn a_new_counter_sends_no_client_id() {
+        let (master, requests) = mock_master_capturing(
+            "{\"success\":true,\"client_id\":\"new-1\",\"register_no\":9,\"store_id\":2,\"store_name\":\"Main\",\"token\":\"1|fresh\"}",
+        );
+
+        register(&master, "Counter 9", "a@b.c", "x", Claim::New).unwrap();
+
+        let sent = requests.lock().unwrap().join("\n");
+        assert!(sent.contains("\"name\":\"Counter 9\""), "the request is: {sent}");
+        assert!(!sent.contains("client_id"), "the request is: {sent}");
+    }
+
+    #[test]
+    fn keeping_a_counter_sends_its_client_id() {
+        let (master, requests) = mock_master_capturing(
+            "{\"success\":true,\"client_id\":\"abc-123\",\"register_no\":7,\"store_id\":2,\"store_name\":\"Main\",\"token\":\"1|secret\"}",
+        );
+
+        register(&master, "Counter 1", "a@b.c", "x", Claim::Keep("abc-123")).unwrap();
+
+        let sent = requests.lock().unwrap().join("\n");
+        assert!(sent.contains("\"client_id\":\"abc-123\""), "the request is: {sent}");
+    }
+
+    #[test]
+    fn a_counter_registers_with_its_master() {
         let master = mock_master(
             "{\"success\":true,\"client_id\":\"abc-123\",\"register_no\":7,\"store_id\":2,\"store_name\":\"Main\",\"token\":\"1|secret\"}",
         );
 
-        let registered = register(&master, "Till 1", "admin@example.com", "password", None)
-            .expect("the till should register");
+        let registered = register(&master, "Counter 1", "admin@example.com", "password", Claim::New)
+            .expect("the counter should register");
 
         assert_eq!(registered.client_id, "abc-123");
         assert_eq!(registered.register_no, 7);
@@ -234,18 +356,65 @@ mod tests {
             "{\"success\":false,\"message\":\"The provided credentials are incorrect.\"}",
         );
 
-        let error = register(&master, "Till 1", "admin@example.com", "wrong", None)
-            .expect_err("the master refuses the till");
+        let error = register(&master, "Counter 1", "admin@example.com", "wrong", Claim::New)
+            .expect_err("the master refuses the counter");
 
         assert_eq!(error, "The provided credentials are incorrect.");
     }
 
     #[test]
     fn an_address_without_a_scheme_is_refused() {
-        let error = register("192.168.1.10", "Till 1", "a@b.c", "x", None)
+        let error = register("192.168.1.10", "Counter 1", "a@b.c", "x", Claim::New)
             .expect_err("the address is wrong");
 
         assert!(error.contains("http://"));
+    }
+
+    #[test]
+    fn the_counters_of_the_master_are_read() {
+        let master = mock_master(
+            "{\"success\":true,\"store_id\":1,\"store_name\":\"Main\",\"tills\":[{\"client_id\":\"abc-123\",\"label\":\"Counter 1\",\"register_no\":2,\"status\":\"active\",\"has_token\":true},{\"client_id\":\"def-456\",\"label\":\"Counter 2\",\"register_no\":3,\"status\":\"revoked\",\"has_token\":false}]}",
+        );
+
+        let counters = list_counters(&master, "admin@example.com", "password")
+            .expect("the counters of the master should come");
+
+        assert_eq!(counters.len(), 2);
+
+        assert_eq!(counters[0].client_id, "abc-123");
+        assert_eq!(counters[0].label, "Counter 1");
+        assert_eq!(counters[0].register_no, 2);
+        assert_eq!(counters[0].status, "active");
+        assert!(counters[0].has_token);
+
+        assert_eq!(counters[1].client_id, "def-456");
+        assert_eq!(counters[1].label, "Counter 2");
+        assert_eq!(counters[1].register_no, 3);
+        assert!(!counters[1].has_token);
+    }
+
+    #[test]
+    fn a_shop_without_counters_gives_an_empty_list() {
+        let master = mock_master(
+            "{\"success\":true,\"store_id\":1,\"store_name\":\"Main\",\"tills\":[]}",
+        );
+
+        let counters = list_counters(&master, "admin@example.com", "password")
+            .expect("the master should answer");
+
+        assert!(counters.is_empty());
+    }
+
+    #[test]
+    fn the_masters_message_is_shown_when_it_refuses_the_list() {
+        let master = mock_master(
+            "{\"success\":false,\"message\":\"The provided credentials are incorrect.\"}",
+        );
+
+        let error = list_counters(&master, "admin@example.com", "wrong")
+            .expect_err("the master refuses");
+
+        assert_eq!(error, "The provided credentials are incorrect.");
     }
 
     /// A live check against a running master.
@@ -258,13 +427,13 @@ mod tests {
     /// ```
     #[test]
     #[ignore]
-    fn a_till_registers_with_a_live_master() {
+    fn a_counter_registers_with_a_live_master() {
         let url = std::env::var("INFOSHOP_TEST_MASTER_URL").expect("INFOSHOP_TEST_MASTER_URL");
         let email = std::env::var("INFOSHOP_TEST_MASTER_EMAIL").unwrap_or_default();
         let password = std::env::var("INFOSHOP_TEST_MASTER_PASSWORD").unwrap_or_default();
 
         let registered =
-            register(&url, "Live Till", &email, &password, None).expect("the till should register");
+            register(&url, "Live Counter", &email, &password, Claim::New).expect("the counter should register");
 
         assert!(!registered.client_id.is_empty());
         assert!(registered.register_no > 0);
@@ -272,16 +441,54 @@ mod tests {
         assert!(!registered.token.is_empty());
     }
 
+    /// A live check against a running master.
+    ///
+    /// ```text
+    /// set INFOSHOP_TEST_MASTER_URL=http://127.0.0.1:8080
+    /// set INFOSHOP_TEST_MASTER_EMAIL=admin@demo.com
+    /// set INFOSHOP_TEST_MASTER_PASSWORD=admin123
+    /// cargo test -- --ignored
+    /// ```
     #[test]
-    fn a_till_keeps_its_identity_when_it_registers_again() {        let master = mock_master(
+    #[ignore]
+    fn a_counter_claims_an_existing_counter_of_a_live_master() {
+        let url = std::env::var("INFOSHOP_TEST_MASTER_URL").expect("INFOSHOP_TEST_MASTER_URL");
+        let email = std::env::var("INFOSHOP_TEST_MASTER_EMAIL").unwrap_or_default();
+        let password = std::env::var("INFOSHOP_TEST_MASTER_PASSWORD").unwrap_or_default();
+
+        let counters = list_counters(&url, &email, &password).expect("the counters should come");
+
+        let counter = counters
+            .iter()
+            .find(|counter| counter.label == "Counter 1")
+            .expect("the master has a counter called Counter 1");
+
+        // A counter that claims Counter 1 lands on the register Counter 1 had.
+        let claimed = register(&url, "Counter 1", &email, &password, Claim::Keep(&counter.client_id))
+            .expect("the counter should claim Counter 1");
+
+        assert_eq!(claimed.client_id, counter.client_id);
+        assert_eq!(claimed.register_no, counter.register_no);
+
+        // A counter that asks for a new one gets a register of its own.
+        let fresh =
+            register(&url, "Counter 2", &email, &password, Claim::New).expect("the counter should register");
+
+        assert_ne!(fresh.register_no, counter.register_no);
+        assert_ne!(fresh.client_id, counter.client_id);
+    }
+
+    #[test]
+    fn a_counter_keeps_its_identity_when_it_registers_again() {        let master = mock_master(
             "{\"success\":true,\"client_id\":\"abc-123\",\"register_no\":7,\"store_id\":2,\"token\":\"1|secret\"}",
         );
 
         let mut config = PosConfig::default();
-        let registered = register(&master, "Till 1", "a@b.c", "x", None).unwrap();
+        let registered = register(&master, "Counter 1", "a@b.c", "x", Claim::New).unwrap();
 
-        apply(&mut config, &master, &registered, "Till 1");
+        apply(&mut config, &master, &registered, "Counter 1");
 
+        assert!(config.mode_chosen);
         assert_eq!(config.mode, crate::pos::PosMode::Client);
         assert_eq!(config.client_id.as_deref(), Some("abc-123"));
         assert_eq!(config.register_no, Some(7));

@@ -133,6 +133,70 @@ pub fn ensure_database(
     Ok(())
 }
 
+/// Creates and migrates the SQLite database of a fresh or existing installation.
+///
+/// Unlike MariaDB there is no server to start first: the database is a file in
+/// `data/`. The first boot creates it, runs the migrations and seeds the same
+/// starting books a new bundle carries. Later boots only apply new migrations.
+pub fn ensure_sqlite_database(
+    layout: &Layout,
+    db_port: u16,
+    http_port: u16,
+    pos: &PosConfig,
+) -> Result<(), String> {
+    std::fs::create_dir_all(&layout.data_dir)
+        .map_err(|e| format!("cannot create {}: {e}", layout.data_dir.display()))?;
+
+    let fresh = std::fs::metadata(&layout.sqlite_path)
+        .map(|metadata| metadata.len() == 0)
+        .unwrap_or(true);
+
+    if fresh {
+        remove_sqlite_files(layout);
+
+        std::fs::File::create(&layout.sqlite_path)
+            .map_err(|e| format!("cannot create {}: {e}", layout.sqlite_path.display()))?;
+    }
+
+    log(if fresh {
+        "sqlite: creating and migrating the database..."
+    } else {
+        "sqlite: applying database migrations..."
+    });
+
+    if let Err(error) = run_artisan(layout, db_port, http_port, pos, &["migrate", "--force"]) {
+        if fresh {
+            remove_sqlite_files(layout);
+        }
+        return Err(error);
+    }
+
+    if fresh {
+        log("sqlite: seeding the database...");
+        if let Err(error) = run_artisan(layout, db_port, http_port, pos, &["db:seed", "--force"]) {
+            remove_sqlite_files(layout);
+            return Err(error);
+        }
+    }
+
+    log("sqlite: database ready");
+    Ok(())
+}
+
+/// Removes the SQLite database file and its write-ahead log sidecars.
+///
+/// Used when a fresh installation starts over and the setup asks to erase the
+/// current database: the next boot creates, migrates and seeds it again.
+pub(crate) fn remove_sqlite_files(layout: &Layout) {
+    let _ = std::fs::remove_file(&layout.sqlite_path);
+
+    for suffix in ["-wal", "-shm"] {
+        let mut name = layout.sqlite_path.clone().into_os_string();
+        name.push(suffix);
+        let _ = std::fs::remove_file(std::path::PathBuf::from(name));
+    }
+}
+
 /// Makes sure the app serves the built assets.
 ///
 /// Laravel's `vite()` helper switches to the Vite dev server whenever

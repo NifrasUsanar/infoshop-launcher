@@ -43,6 +43,24 @@ $BuildPort  = 3310
 
 function Say($msg) { Write-Host "[package] $msg" }
 
+# Runs a tool and shows everything it says.
+#
+# A tool that writes a warning to stderr must not end the script: under
+# Windows PowerShell that is an error record, and the error preference of
+# the script is "stop". The exit code of the tool is what decides whether
+# the step worked.
+function Invoke-Tool([scriptblock]$tool) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $tool 2>&1
+        $output | ForEach-Object { Write-Host $_ }
+        return $output
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 # A running launcher keeps data\ and the logs locked; the bundle would be
 # copied from a live installation and the zip step would fail.
 $running = Get-Process -Name 'infoshop-pos', 'infoshop-launcher' -ErrorAction SilentlyContinue
@@ -68,7 +86,10 @@ if (-not $SkipAssets) {
     Say 'building frontend assets (npm run build)...'
     Push-Location $AppSource
     try {
-        & npm run build
+        # The output of the tool is merged with its error stream: under
+        # Windows PowerShell a warning on stderr would otherwise end the
+        # script before the build is checked.
+        Invoke-Tool { & npm run build }
         if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
     } finally { Pop-Location }
 }
@@ -112,7 +133,7 @@ Copy-Item (Join-Path $PSScriptRoot 'router.php') (Join-Path $appStage 'router.ph
 $datadir = Join-Path $stage 'data\mysql'
 Say 'initialising MariaDB data directory...'
 New-Item -ItemType Directory -Force -Path $datadir | Out-Null
-& $installDb --datadir="$datadir" --port=$BuildPort --password=$RootPass | Out-Null
+Invoke-Tool { & $installDb --datadir="$datadir" --port=$BuildPort --password=$RootPass }
 if ($LASTEXITCODE -ne 0) { throw 'mariadb-install-db failed' }
 
 $myIni = Join-Path $stage 'data\my.ini'
@@ -167,7 +188,7 @@ $buildEnv = $envTemplate -replace '__APP_KEY__', '' -replace '__DB_PORT__', $Bui
 Set-Content -Path (Join-Path $appStage '.env') -Value $buildEnv -Encoding UTF8
 
 Say 'generating application key...'
-$keyLine = & $phpExe (Join-Path $appStage 'artisan') key:generate --show --force
+$keyLine = Invoke-Tool { & $phpExe (Join-Path $appStage 'artisan') key:generate --show --force }
 $appKey = ($keyLine | Select-Object -Last 1).Trim()
 if (-not $appKey.StartsWith('base64:')) { throw "could not read the app key: $appKey" }
 
@@ -179,23 +200,23 @@ $env:DB_USERNAME   = $DbUser
 $env:DB_PASSWORD   = $DbPass
 
 Say 'running migrations...'
-& $phpExe (Join-Path $appStage 'artisan') migrate --force
+Invoke-Tool { & $phpExe (Join-Path $appStage 'artisan') migrate --force }
 if ($LASTEXITCODE -ne 0) { throw 'migrations failed' }
 
 if (-not $SkipSeed) {
     Say 'seeding demo data...'
-    & $phpExe (Join-Path $appStage 'artisan') db:seed --force
+    Invoke-Tool { & $phpExe (Join-Path $appStage 'artisan') db:seed --force }
     if ($LASTEXITCODE -ne 0) { throw 'seeding failed' }
 }
 
 Say 'exporting SQL dump for cPanel...'
 $sqlPath = Join-Path $stage 'infoshop.sql'
-& $dumpExe --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" --databases $DbName "--result-file=$sqlPath"
+Invoke-Tool { & $dumpExe --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" --databases $DbName "--result-file=$sqlPath" }
 if ($LASTEXITCODE -ne 0) { throw 'mysqldump failed' }
 
 # ---------------------------------------------------------------- shutdown
 Say 'stopping MariaDB...'
-& $mysqlAdm --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" shutdown | Out-Null
+Invoke-Tool { & $mysqlAdm --skip-ssl -h 127.0.0.1 -P $BuildPort -u root "-p$RootPass" shutdown }
 for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 500
     if ($proc.HasExited) { break }

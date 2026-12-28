@@ -8,10 +8,21 @@ use crate::pos::{DbStorage, PosConfig, PosMode, MASTER_HTTP_PORT};
 use crate::servers::Servers;
 use crate::util;
 use crate::{bootstrap, envfile, pos, storage};
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+// The launcher is a window, not a terminal. A console program it starts -
+// the PHP interpreter - would otherwise open a console window of its own on
+// the desktop, and the user would see a black box appear every time a sync
+// round runs.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The marker left by a fresh counter setup. On the next boot the launcher
+/// clears the demo books the portable bundle carries before the first sync.
+const FRESH_COUNTER_MARKER: &str = "fresh-counter.pending";
 
 pub struct Boot {
     #[allow(dead_code)]
@@ -22,11 +33,76 @@ pub struct Boot {
     pub db_port: u16,
     /// The port the application serves on.
     pub http_port: u16,
-    /// The till configuration this installation runs with.
+    /// The counter configuration this installation runs with.
     #[allow(dead_code)]
     pub pos: PosConfig,
-    /// The heartbeat that keeps a till in step with its master.
+    /// The heartbeat that keeps a counter in step with its master.
     pub sync: Option<SyncThread>,
+    /// The daily local backup check (both master and counter).
+    pub backup: Option<BackupThread>,
+}
+
+/// Remembers that this installation has just been set up as a fresh counter,
+/// so the demo books of the bundle are cleared at the next start.
+pub fn mark_fresh_counter(layout: &Layout) -> Result<(), String> {
+    std::fs::create_dir_all(&layout.data_dir)
+        .map_err(|e| format!("cannot create {}: {e}", layout.data_dir.display()))?;
+
+    std::fs::write(layout.data_dir.join(FRESH_COUNTER_MARKER), b"1")
+        .map_err(|e| format!("cannot mark the fresh counter: {e}"))
+}
+
+/// Drops the marker when an installation is (or becomes) a master.
+pub fn clear_fresh_counter(layout: &Layout) {
+    let _ = std::fs::remove_file(layout.data_dir.join(FRESH_COUNTER_MARKER));
+}
+
+/// Runs the one-time cleanup of the bundle's demo books on a fresh counter.
+fn prepare_fresh_counter(layout: &Layout, db_port: u16, http_port: u16, pos: &PosConfig) {
+    let marker = layout.data_dir.join(FRESH_COUNTER_MARKER);
+
+    if !marker.exists() {
+        return;
+    }
+
+    let mut cmd = Command::new(&layout.php_exe);
+    cmd.arg("artisan")
+        .arg("pos:prepare-counter")
+        .arg("--force")
+        .current_dir(&layout.app_dir)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    for (key, value) in envfile::runtime_env(layout, db_port, http_port, pos) {
+        cmd.env(key, value);
+    }
+
+    match cmd.output() {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let summary = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .last()
+                .unwrap_or("demo books cleared");
+
+            util::log(&format!("fresh counter: {summary}"));
+            let _ = std::fs::remove_file(&marker);
+        }
+        Ok(output) => {
+            util::log(&format!(
+                "WARNING: preparing the fresh counter failed: {} {}",
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Err(error) => {
+            util::log(&format!(
+                "WARNING: could not start preparing the fresh counter: {error}"
+            ));
+        }
+    }
 }
 
 pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
@@ -37,10 +113,23 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
     util::init_log(&layout.logs_dir.join("launcher.log"));
     util::log("launcher starting");
 
-    // The till configuration: master or client, and the master it talks to.
+    // The counter configuration: master or client, and the master it talks to.
     let mut pos = pos::PosConfig::load(&layout.pos_config_path());
+
+    // The bundle decides where the data lives: a bundle that carries MariaDB
+    // needs the server the launcher starts, a bundle without it keeps its
+    // data in a SQLite file.
+    pos.resolve_storage(layout.default_storage());
+
+    if !layout.pos_config_path().exists() {
+        util::log(
+            "WARNING: no configuration yet - the setup has not been finished. \
+             Starting with the defaults of this bundle.",
+        );
+    }
+
     util::log(&format!(
-        "till mode: {} ({}) - timezone {} - storage {}",
+        "counter mode: {} ({}) - timezone {} - storage {}",
         pos.mode.as_str(),
         pos.master_url.clone().unwrap_or_else(|| "-".to_string()),
         pos.timezone,
@@ -57,10 +146,15 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
         }
     }
 
-    let db_port = util::free_port()?;
+    // Only a MariaDB installation needs a database port.
+    let db_port = if pos.db_storage == pos::DbStorage::Mysql {
+        util::free_port()?
+    } else {
+        0
+    };
 
     // A master must be reachable from the other machines of the shop, so it
-    // serves on a known port and listens on every interface. A till talks to
+    // serves on a known port and listens on every interface. A counter talks to
     // its master and serves nobody, so it keeps a port of its own.
     let (http_port, bind_address) = match pos.mode {
         PosMode::Master => {
@@ -89,7 +183,7 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
 
     envfile::write_env(&layout, db_port, http_port, &pos)?;
 
-    // The port the master serves on is worth keeping: the tills have to be
+    // The port the master serves on is worth keeping: the counters have to be
     // told where to find it.
     if pos.mode == PosMode::Master && pos.mode_chosen && pos.http_port != Some(http_port) {
         pos.http_port = Some(http_port);
@@ -101,17 +195,34 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
     // Never serve a Vite dev-server pointer; the bundle ships built assets.
     bootstrap::ensure_built_assets(&layout);
 
-    if layout.dev_mode && pos.db_storage == DbStorage::Mysql {
+    // A MariaDB installation whose data directory is missing - a development
+    // checkout or an installation that erased its database on reset - gets a
+    // fresh data directory before the server starts and the app's database
+    // after it does.
+    let mut fresh_mariadb = false;
+
+    if pos.db_storage == DbStorage::Sqlite {
+        bootstrap::ensure_sqlite_database(&layout, db_port, http_port, &pos)?;
+    } else if !layout.datadir.join("mysql").exists() {
         bootstrap::init_datadir(&layout)?;
+        fresh_mariadb = true;
     }
 
     let servers = Servers::start(&layout, db_port, http_port, &bind_address, &pos)?;
 
-    if layout.dev_mode {
+    if pos.db_storage == DbStorage::Mysql && (layout.dev_mode || fresh_mariadb) {
         bootstrap::ensure_database(&layout, db_port, http_port, &pos)?;
     }
 
-    // A till keeps itself in step with its master on its own; the master has
+    // A fresh counter carries the bundle's demo books. Clear them once,
+    // before the first round goes out, so its reports only know its own sales.
+    if pos.mode == PosMode::Client {
+        prepare_fresh_counter(&layout, db_port, http_port, &pos);
+    } else {
+        clear_fresh_counter(&layout);
+    }
+
+    // A counter keeps itself in step with its master on its own; the master has
     // nothing to sync with.
     let sync = match pos.mode {
         PosMode::Client => Some(SyncThread::start(
@@ -123,6 +234,10 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
         PosMode::Master => None,
     };
 
+    // Both roles keep their own books: one backup a day, taken locally by the
+    // launcher without needing an external scheduler or a public URL.
+    let backup = Some(BackupThread::start(layout.clone(), db_port, http_port));
+
     let url = format!("http://127.0.0.1:{http_port}");
     Ok(Boot {
         layout,
@@ -132,10 +247,11 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
         http_port,
         pos,
         sync,
+        backup,
     })
 }
 
-/// The heartbeat that keeps a till in step with its master.
+/// The heartbeat that keeps a counter in step with its master.
 ///
 /// It runs the application's own sync command on a fixed interval; the command
 /// decides by itself whether the round is due, so a round that was missed
@@ -156,7 +272,7 @@ impl SyncThread {
         let flag = Arc::clone(&stop);
 
         let handle = std::thread::spawn(move || {
-            // The first round right away: a till that was just set up needs
+            // The first round right away: a counter that was just set up needs
             // the master's data before it can sell anything.
             let pos = pos::PosConfig::load(&layout.pos_config_path());
             run_sync(&layout, db_port, http_port, &pos, false);
@@ -201,6 +317,116 @@ impl Drop for SyncThread {
     }
 }
 
+/// The launcher's local backup heartbeat.
+///
+/// It asks the application once an hour whether a backup is due. The command
+/// looks at the newest backup ZIP, so a manual "Backup Now" counts too and a
+/// missed day is caught up on the next start.
+pub struct BackupThread {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BackupThread {
+    fn start(layout: Layout, db_port: u16, http_port: u16) -> BackupThread {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+
+        let handle = std::thread::spawn(move || {
+            run_backup_if_due(&layout, db_port, http_port);
+
+            loop {
+                if !sleep_until_stopped(&flag, 3600) {
+                    break;
+                }
+
+                run_backup_if_due(&layout, db_port, http_port);
+            }
+
+            util::log("the backup heartbeat stopped");
+        });
+
+        BackupThread {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for BackupThread {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Runs `backup:run --if-due`, which decides from the newest backup whether
+/// another one is needed.
+pub fn run_backup_if_due(layout: &Layout, db_port: u16, http_port: u16) -> String {
+    let pos = pos::PosConfig::load(&layout.pos_config_path());
+
+    if !pos.mode_chosen {
+        return "The setup is not finished - no backup yet.".to_string();
+    }
+
+    let mut cmd = Command::new(&layout.php_exe);
+    cmd.arg("artisan")
+        .arg("backup:run")
+        .arg("--if-due")
+        .current_dir(&layout.app_dir)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    for (key, value) in envfile::runtime_env(layout, db_port, http_port, &pos) {
+        cmd.env(key, value);
+    }
+
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(error) => {
+            let message = format!("the backup could not be started: {error}");
+            util::log(&message);
+            return message;
+        }
+    };
+
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let errors = String::from_utf8_lossy(&output.stderr).to_string();
+
+    let summary = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .last()
+        .unwrap_or("The backup check finished.")
+        .to_string();
+
+    if output.status.success() {
+        if summary != "The next backup is not due yet." {
+            util::log(&format!("backup: {summary}"));
+        }
+    } else {
+        util::log(&format!(
+            "WARNING: backup failed: {} {}",
+            text.trim().replace('\n', " | "),
+            errors.trim().replace('\n', " | ")
+        ));
+    }
+
+    if !errors.trim().is_empty() {
+        util::log(&format!("backup errors: {}", errors.trim()));
+    }
+
+    summary
+}
+
 /// Waits, but gives up as soon as the launcher asks it to stop.
 fn sleep_until_stopped(stop: &AtomicBool, seconds: u64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -229,14 +455,15 @@ pub fn run_sync(
     }
 
     if !pos.is_ready() {
-        return "This till is not registered with a master yet.".to_string();
+        return "This counter is not registered with a master yet.".to_string();
     }
 
     let mut cmd = Command::new(&layout.php_exe);
     cmd.arg("artisan")
         .arg("pos:sync")
         .current_dir(&layout.app_dir)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
 
     if force {
         cmd.arg("--force");
@@ -274,4 +501,77 @@ pub fn run_sync(
         .to_string();
 
     summary
+}
+
+/// Runs a fresh resync of a counter and returns its summary line.
+///
+/// The setup window asks the user first; `--force` only skips the artisan
+/// confirmation because the launcher already asked. The command sends the
+/// waiting local work first and stops untouched when anything cannot be sent.
+pub fn run_resync(
+    layout: &Layout,
+    db_port: u16,
+    http_port: u16,
+    pos: &PosConfig,
+) -> Result<String, String> {
+    if pos.mode != PosMode::Client {
+        return Err("This installation is a master - it has no master to resync with.".to_string());
+    }
+
+    if !pos.is_ready() {
+        return Err("This counter is not registered with a master yet.".to_string());
+    }
+
+    let mut cmd = Command::new(&layout.php_exe);
+    cmd.arg("artisan")
+        .arg("pos:resync")
+        .arg("--force")
+        .current_dir(&layout.app_dir)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    for (key, value) in envfile::runtime_env(layout, db_port, http_port, pos) {
+        cmd.env(key, value);
+    }
+
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(error) => {
+            let message = format!("the fresh resync could not be started: {error}");
+            util::log(&message);
+            return Err(message);
+        }
+    };
+
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let errors = String::from_utf8_lossy(&output.stderr).to_string();
+
+    util::log(&format!("fresh resync: {}", text.trim().replace('\n', " | ")));
+
+    if !errors.trim().is_empty() {
+        util::log(&format!("fresh resync errors: {}", errors.trim()));
+    }
+
+    if output.status.success() {
+        let summary = text
+            .lines()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .last()
+            .unwrap_or("Fresh resync complete.")
+            .to_string();
+
+        return Ok(summary);
+    }
+
+    let last = text
+        .lines()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .last()
+        .or_else(|| errors.lines().map(|line| line.trim()).find(|line| !line.is_empty()))
+        .unwrap_or("The fresh resync failed.")
+        .to_string();
+
+    Err(last)
 }

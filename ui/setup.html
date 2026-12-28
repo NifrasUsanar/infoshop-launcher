@@ -2,161 +2,437 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>InfoShop POS - till setup</title>
+  <title>InfoShop POS - setup</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --panel: #1e293b;
-      --line: #334155;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --ok: #4ade80;
-      --bad: #f87171;
+      --bg: #f3f4f6;
+      --panel: #ffffff;
+      --line: #d9dde3;
+      --text: #111827;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --ok: #15803d;
+      --bad: #b91c1c;
+      --warn: #b45309;
     }
     * { box-sizing: border-box; }
-    html, body { height: 100%; margin: 0; }
+    html, body { min-height: 100%; margin: 0; }
     body {
       background: var(--bg);
       color: var(--text);
       font-family: "Segoe UI", system-ui, sans-serif;
       font-size: 14px;
-      padding: 22px 26px;
+      padding: 28px 20px;
       display: flex;
-      flex-direction: column;
-      gap: 16px;
+      justify-content: center;
       user-select: none;
     }
-    h1 { font-size: 19px; margin: 0; font-weight: 600; }
+    main { width: 100%; max-width: 520px; }
+    .view { display: flex; flex-direction: column; gap: 16px; min-height: calc(100vh - 56px); }
+    h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: -0.2px; }
+    h2 { font-size: 15px; font-weight: 600; margin: 0; }
     .lead { color: var(--muted); margin: -8px 0 0; line-height: 1.45; }
+    .topbar { display: flex; align-items: center; gap: 10px; }
+    .topbar h1 { flex: 1; }
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 10px;
-      padding: 16px 18px;
+      padding: 18px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 14px;
+      box-shadow: 0 1px 2px rgba(17, 24, 39, .04);
     }
-    .panel h2 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .2px; }
-    .modes { display: flex; flex-direction: column; gap: 8px; }
-    .mode {
-      display: flex; gap: 10px; align-items: flex-start;
-      border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+    .roles { display: flex; flex-direction: column; gap: 10px; }
+    .role {
+      display: flex; gap: 11px; align-items: flex-start;
+      background: var(--panel);
+      border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px;
       cursor: pointer;
     }
-    .mode:hover { border-color: #475569; }
-    .mode.sel { border-color: var(--accent); background: rgba(56, 189, 248, .08); }
-    .mode input { margin-top: 2px; accent-color: var(--accent); }
-    .mode b { font-weight: 600; }
-    .mode span { color: var(--muted); display: block; margin-top: 2px; line-height: 1.4; }
-    label.field { display: flex; flex-direction: column; gap: 5px; }
-    label.field span { color: var(--muted); font-size: 12px; }
-    input[type=text], input[type=password], input[type=email] {
-      background: #0b1220; color: var(--text);
+    .role:hover { border-color: #b8c0cc; }
+    .role.sel { border-color: var(--accent); background: #eff6ff; }
+    .role.disabled { opacity: .55; cursor: not-allowed; }
+    .role.disabled:hover { border-color: var(--line); }
+    .role input { margin-top: 3px; accent-color: var(--accent); }
+    .role b { display: block; font-size: 15px; font-weight: 600; }
+    .role small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field > span, .label { color: var(--muted); font-size: 12.5px; }
+    input[type=text], input[type=password], input[type=email], select {
+      width: 100%;
+      background: #fff; color: var(--text);
       border: 1px solid var(--line); border-radius: 7px;
       padding: 9px 11px; font-size: 14px; font-family: inherit;
       user-select: text;
     }
-    input:focus { outline: none; border-color: var(--accent); }
-    .row { display: flex; gap: 10px; }
-    .row > * { flex: 1; }
-    button {
-      background: var(--accent); color: #06283a; border: none; border-radius: 7px;
-      padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
-      font-family: inherit;
+    input:focus, select:focus {
+      outline: none; border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, .14);
     }
-    button:hover { filter: brightness(1.08); }
+    input:disabled, select:disabled { opacity: .65; }
+    .row { display: flex; gap: 8px; align-items: flex-end; }
+    .row > .grow { flex: 1; }
+    .stack { display: flex; flex-direction: column; gap: 13px; }
+    button {
+      background: var(--accent); color: #fff; border: none; border-radius: 7px;
+      padding: 9px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+      font-family: inherit; white-space: nowrap;
+    }
+    button:hover { background: #1d4ed8; }
     button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
-    button.ghost:hover { border-color: var(--muted); }
-    button.danger { background: transparent; color: var(--bad); border: 1px solid #7f1d1d; }
-    button.danger:hover { background: rgba(248, 113, 113, .1); }
-    button:disabled { opacity: .55; cursor: default; }
-    .status { min-height: 20px; font-size: 13px; line-height: 1.45; }
+    button.ghost:hover { border-color: #9ca3af; background: #f9fafb; }
+    button.danger { background: transparent; color: var(--bad); border: 1px solid #f3c4c4; }
+    button.danger:hover { background: #fef2f2; border-color: #e7a3a3; }
+    button.small { padding: 6px 10px; font-size: 12.5px; }
+    button.link {
+      background: none; border: none; padding: 0; color: var(--accent);
+      font-size: 12.5px; font-weight: 600;
+    }
+    button.link:hover { background: none; text-decoration: underline; }
+    button:disabled { opacity: .5; cursor: default; }
+    button:disabled:hover { background: var(--accent); }
+    button.ghost:disabled:hover { background: transparent; }
+    .status { min-height: 20px; font-size: 13px; line-height: 1.45; user-select: text; }
     .status.ok { color: var(--ok); }
     .status.bad { color: var(--bad); }
-    .status.busy { color: var(--accent); }
-    .facts { color: var(--muted); font-size: 12.5px; line-height: 1.6; }
-    .facts b { color: var(--text); font-weight: 600; }
-    .foot { display: flex; gap: 10px; margin-top: auto; }
-    .foot button { flex: 1; }
+    .status.busy { color: var(--muted); }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+    .check input { accent-color: var(--accent); }
+    .foot { display: flex; gap: 8px; align-items: center; margin-top: auto; padding-top: 4px; flex-wrap: wrap; }
+    .foot .grow { flex: 1; }
+    .or { color: var(--muted); font-size: 12px; text-align: center; }
+    .copy-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    code {
+      font-family: Consolas, ui-monospace, monospace; font-size: 13px;
+      background: #f1f3f6; color: var(--text);
+      padding: 7px 9px; border-radius: 6px;
+      user-select: text; overflow-wrap: anywhere;
+    }
+    .summary {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding-bottom: 13px; border-bottom: 1px solid var(--line);
+      color: var(--muted); font-size: 13px;
+    }
+    .summary span { overflow-wrap: anywhere; user-select: text; }
+    .summary-line { display: flex; flex-direction: column; gap: 5px; }
+    .summary-lines { display: flex; flex-direction: column; gap: 13px; }
+    .summary-line b { font-weight: 600; }
+    .badge {
+      display: inline-block; font-size: 11px; font-weight: 600;
+      padding: 1px 7px; border-radius: 999px; vertical-align: middle;
+      background: #e5e7eb; color: var(--muted); margin-left: 4px;
+    }
+    .badge.ok { background: #dcfce7; color: var(--ok); }
+    .badge.warn { background: #fef3c7; color: var(--warn); }
+    .notice { color: var(--warn); font-size: 12.5px; line-height: 1.45; }
     .hidden { display: none !important; }
+    .overlay {
+      position: fixed; inset: 0; background: rgba(17, 24, 39, .38);
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+      z-index: 10;
+    }
+    .dialog {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      padding: 20px; max-width: 420px; width: 100%;
+      display: flex; flex-direction: column; gap: 14px;
+      box-shadow: 0 12px 32px rgba(17, 24, 39, .18);
+    }
+    .dialog p { margin: 0; line-height: 1.55; }
+    .dialog .row { justify-content: flex-end; }
   </style>
 </head>
 <body>
-  <div>
-    <h1>Till setup</h1>
-    <p class="lead">Is this computer the shop's own server, or a till that mirrors one?</p>
-  </div>
+<main>
 
-  <div class="panel">
-    <div class="modes">
-      <label class="mode" id="mode-master">
-        <input type="radio" name="mode" value="master" />
+  <!-- ============================== role (first run) ============================== -->
+  <section class="view hidden" id="view-role">
+    <div>
+      <h1>InfoShop POS</h1>
+      <p class="lead">Choose the role of this computer.</p>
+    </div>
+    <div class="roles" role="radiogroup" aria-label="Role">
+      <label class="role" id="role-master">
+        <input type="radio" name="role" value="master" />
         <span>
-          <b>This is the master</b>
-          <span>The shop's own server. It holds the data and the tills sync with it.</span>
+          <b>Master</b>
+          <small>The shop's server. Holds the data.</small>
         </span>
       </label>
-      <label class="mode" id="mode-client">
-        <input type="radio" name="mode" value="client" />
+      <label class="role" id="role-client">
+        <input type="radio" name="role" value="client" />
         <span>
-          <b>This is a till (client)</b>
-          <span>Mirrors a master and keeps selling when the master cannot be reached.</span>
+          <b>Counter</b>
+          <small>Syncs with the master. Can sell when offline.</small>
         </span>
       </label>
     </div>
-  </div>
 
-  <div class="panel hidden" id="client-panel">
-    <h2>Connect to a master</h2>
-    <label class="field">
-      <span>Address of the master</span>
-      <input type="text" id="master-url" placeholder="http://192.168.1.10:8080" />
-    </label>
-    <label class="field">
-      <span>Name of this till</span>
-      <input type="text" id="till-name" placeholder="Till 1" />
-    </label>
-    <div class="row">
+    <div class="field">
+      <span class="label">Database</span>
+      <div class="roles" role="radiogroup" aria-label="Database">
+        <label class="role" id="storage-sqlite">
+          <input type="radio" name="storage" value="sqlite" />
+          <span>
+            <b>SQLite <span class="badge ok">Lightweight</span></b>
+            <small>One file in the data folder. No database server to run - good for a single computer or a small shop.</small>
+          </span>
+        </label>
+        <label class="role" id="storage-mysql">
+          <input type="radio" name="storage" value="mysql" />
+          <span>
+            <b>MariaDB <span class="badge">Bundled server</span></b>
+            <small>The shop database server. Better for busy counters and larger catalogs.</small>
+          </span>
+        </label>
+      </div>
+      <div class="notice hidden" id="mysql-missing">MariaDB is not included in this package; SQLite is used.</div>
+    </div>
+    <div class="status" id="role-status"></div>
+    <div class="foot">
+      <div class="grow"></div>
+      <button id="role-continue" disabled>Continue</button>
+    </div>
+  </section>
+
+  <!-- ============================== master (first run) ============================== -->
+  <section class="view hidden" id="view-master">
+    <div class="topbar">
+      <button class="ghost small" id="master-back">&larr; Back</button>
+      <h1>Master</h1>
+    </div>
+    <div class="panel">
+      <div class="summary-line">
+        <span class="label">Counters reach this computer at</span>
+        <span class="copy-row">
+          <code id="master-address">-</code>
+          <button class="ghost small" id="master-copy">Copy</button>
+        </span>
+      </div>
       <label class="field">
-        <span>Your account on the master</span>
-        <input type="text" id="email" placeholder="admin@example.com" />
-      </label>
-      <label class="field">
-        <span>Password</span>
-        <input type="password" id="password" placeholder="••••••••" />
+        <span>Shop timezone</span>
+        <input type="text" id="master-timezone" list="timezone-list" placeholder="Asia/Colombo" spellcheck="false" autocomplete="off" />
       </label>
     </div>
-    <button id="connect">Connect to the master</button>
-    <div class="row">
-      <button class="ghost" id="test">Test the connection</button>
-      <button class="ghost" id="sync">Sync with the master now</button>
+    <div class="status" id="master-status"></div>
+    <div class="foot">
+      <div class="grow"></div>
+      <button id="master-finish">Finish</button>
     </div>
+  </section>
+
+  <!-- ============================== counter ============================== -->
+  <section class="view hidden" id="view-counter">
+    <div class="topbar">
+      <button class="ghost small" id="counter-back">&larr; Back</button>
+      <h1 id="counter-title">Counter</h1>
+    </div>
+
+    <div class="panel" id="code-panel">
+      <h2>Setup code</h2>
+      <div class="row">
+        <label class="field grow">
+          <span>Code from the master</span>
+          <input type="text" id="setup-code-input" placeholder="infoshop://setup?..." spellcheck="false" autocomplete="off" />
+        </label>
+        <button id="use-setup-code">Use</button>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="code-untrusted" />
+        Allow a master with a self-signed certificate
+      </label>
+    </div>
+
+    <div class="or" id="manual-or">or connect with an account</div>
+
+    <div class="panel">
+      <div id="step-credentials" class="stack">
+        <h2>Connect to the master</h2>
+        <label class="field">
+          <span>Master address</span>
+          <input type="text" id="master-url" placeholder="http://192.168.1.10:8080" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Email</span>
+          <input type="email" id="email" placeholder="admin@example.com" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input type="password" id="password" placeholder="Password" />
+        </label>
+        <label class="check">
+          <input type="checkbox" id="allow-untrusted" />
+          Allow a master with a self-signed certificate
+        </label>
+        <div class="row">
+          <div class="grow"></div>
+          <button id="next">Next</button>
+        </div>
+      </div>
+
+      <div id="cred-summary" class="summary hidden">
+        <span id="summary-text"></span>
+        <button class="link" id="change-credentials">Change</button>
+      </div>
+
+      <div id="step-counter" class="stack hidden">
+        <h2>Choose this counter</h2>
+        <label class="field">
+          <span>Counter</span>
+          <select id="counter-picker"></select>
+        </label>
+        <label class="field hidden" id="counter-name-field">
+          <span>New counter name</span>
+          <input type="text" id="counter-name" placeholder="Counter 1" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Shop timezone</span>
+          <input type="text" id="counter-timezone" list="timezone-list" placeholder="Asia/Colombo" spellcheck="false" autocomplete="off" />
+        </label>
+        <div class="row">
+          <div class="grow"></div>
+          <button id="save-counter">Save</button>
+        </div>
+      </div>
+    </div>
+
     <div class="status" id="client-status"></div>
+  </section>
+
+  <!-- ============================== overview ============================== -->
+  <section class="view hidden" id="view-overview">
+    <div>
+      <h1 id="overview-title">Master</h1>
+      <p class="lead hidden" id="overview-subtitle"></p>
+    </div>
+    <div class="panel">
+      <div class="summary-lines" id="overview-summary"></div>
+      <div class="row">
+        <label class="field grow">
+          <span>Shop timezone</span>
+          <input type="text" id="overview-timezone" list="timezone-list" placeholder="Asia/Colombo" spellcheck="false" autocomplete="off" />
+        </label>
+        <button class="ghost small" id="save-timezone">Save timezone</button>
+      </div>
+    </div>
+    <div class="status" id="overview-status"></div>
+    <div class="foot">
+      <button class="ghost small" id="sync-now">Sync now</button>
+      <button class="ghost small" id="fresh-resync">Fresh resync</button>
+      <button class="ghost small" id="forget-master">Forget master</button>
+      <button class="ghost small" id="change-role">Change role</button>
+      <button class="danger small" id="reset-setup">Reset setup…</button>
+      <div class="grow"></div>
+      <button class="ghost small" id="overview-done">Close</button>
+      <button class="ghost small" id="overview-restart">Restart</button>
+    </div>
+  </section>
+
+  <datalist id="timezone-list">
+    <option value="UTC"></option>
+    <option value="Asia/Colombo"></option>
+    <option value="Asia/Kolkata"></option>
+    <option value="Asia/Dhaka"></option>
+    <option value="Asia/Karachi"></option>
+    <option value="Asia/Kathmandu"></option>
+    <option value="Asia/Dubai"></option>
+    <option value="Asia/Riyadh"></option>
+    <option value="Asia/Bangkok"></option>
+    <option value="Asia/Jakarta"></option>
+    <option value="Asia/Kuala_Lumpur"></option>
+    <option value="Asia/Singapore"></option>
+    <option value="Asia/Manila"></option>
+    <option value="Asia/Hong_Kong"></option>
+    <option value="Asia/Shanghai"></option>
+    <option value="Asia/Tokyo"></option>
+    <option value="Asia/Seoul"></option>
+    <option value="Australia/Sydney"></option>
+    <option value="Pacific/Auckland"></option>
+    <option value="Europe/London"></option>
+    <option value="Europe/Paris"></option>
+    <option value="Europe/Berlin"></option>
+    <option value="Europe/Istanbul"></option>
+    <option value="Africa/Cairo"></option>
+    <option value="Africa/Johannesburg"></option>
+    <option value="America/New_York"></option>
+    <option value="America/Chicago"></option>
+    <option value="America/Denver"></option>
+    <option value="America/Los_Angeles"></option>
+    <option value="America/Toronto"></option>
+    <option value="America/Mexico_City"></option>
+    <option value="America/Sao_Paulo"></option>
+  </datalist>
+
+  <!-- ============================== confirmation dialog ============================== -->
+  <div class="overlay hidden" id="confirm-overlay">
+    <div class="dialog" role="dialog" aria-modal="true">
+      <h2 id="confirm-title">Confirm</h2>
+      <p id="confirm-message"></p>
+      <label class="check hidden" id="confirm-extra">
+        <input type="checkbox" id="confirm-checkbox" />
+        <span id="confirm-checkbox-label"></span>
+      </label>
+      <div class="row">
+        <button class="ghost" id="confirm-cancel">Cancel</button>
+        <button id="confirm-ok">Confirm</button>
+      </div>
+    </div>
   </div>
 
-  <div class="panel" id="facts-panel">
-    <h2>This installation</h2>
-    <div class="facts" id="facts"></div>
-  </div>
-
-  <div class="foot">
-    <button class="ghost" id="forget" hidden>Forget the master</button>
-    <button class="ghost" id="restart">Restart InfoShop</button>
-    <button id="done">Done</button>
-  </div>
-
+</main>
 <script>
   const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : null;
-
   const $ = (id) => document.getElementById(id);
 
-  let status = { mode: 'master', master_url: '', client_id: '', token: '', register_no: null, store_id: null, till_name: '', ready: false, lan_address: '', port: 8080 };
+  let state = {
+    chosen: false,
+    mode: 'master',
+    master_url: '',
+    counter_name: '',
+    client_id: '',
+    register_no: null,
+    store_id: null,
+    shop_url: '',
+    timezone: 'UTC',
+    db_storage: 'sqlite',
+    mariadb_available: true,
+    port: 8080,
+    verify_tls: true,
+    ready: false
+  };
+  let status = {
+    mode: 'master', master_url: '', client_id: '', token: '', register_no: null,
+    store_id: null, counter_name: '', ready: false, lan_address: '', timezone: 'UTC',
+    port: 8080, verify_tls: true
+  };
 
-  function say(text, kind) {
-    const box = $('client-status');
-    box.textContent = text;
+  let draftRole = null;
+  let draftStorage = null;
+  let editing = false;
+  let counters = [];
+  let counterLabels = {};
+  let confirmAction = null;
+
+  const NEW_COUNTER = '__new__';
+
+  function esc(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function view(name) {
+    ['role', 'master', 'counter', 'overview'].forEach((id) => {
+      $('view-' + id).classList.toggle('hidden', id !== name);
+    });
+  }
+
+  function say(id, text, kind) {
+    const box = $(id);
+    box.textContent = text || '';
     box.className = 'status' + (kind ? ' ' + kind : '');
   }
 
@@ -181,141 +457,673 @@
     done();
   }
 
-  function showMode(mode) {
-    $('mode-master').classList.toggle('sel', mode === 'master');
-    $('mode-client').classList.toggle('sel', mode === 'client');
-    $('client-panel').classList.toggle('hidden', mode !== 'client');
-  }
+  // ------------------------------------------------------------------ dialogs
 
-  function drawFacts() {
-    const rows = [];
+  function ask(title, message, okLabel, action, options) {
+    options = options || {};
+    $('confirm-title').textContent = title;
+    $('confirm-message').textContent = message;
+    $('confirm-ok').textContent = okLabel || 'Confirm';
 
-    if (status.mode === 'client') {
-      rows.push('Mode: <b>client</b> (a till)');
-      rows.push('Master: <b>' + (status.master_url || '-') + '</b>');
-      rows.push('Till: <b>' + (status.till_name || '-') + '</b>');
-      rows.push('Till id: <b>' + (status.client_id || '-') + '</b>');
-      rows.push('Token: <b>' + (status.token || '-') + '</b>');
-      rows.push('Invoice counter: <b>' + (status.register_no || '-') + '</b>');
-      rows.push('Store: <b>' + (status.store_id || '-') + '</b>');
-      rows.push(status.ready
-        ? 'The till is connected and ready to sync.'
-        : 'The till is not connected yet - fill in the details above.');
+    const extra = $('confirm-extra');
+    const checkbox = $('confirm-checkbox');
+    if (options.checkboxLabel) {
+      $('confirm-checkbox-label').textContent = options.checkboxLabel;
+      checkbox.checked = Boolean(options.checked);
+      extra.classList.remove('hidden');
     } else {
-      rows.push('Mode: <b>master</b> (the shop\'s own server)');
-      rows.push('This installation holds the data. Tills register with it from their own launcher.');
-      rows.push('The tills of the shop use this address: <b>' + (status.lan_address || '-') + '</b>');
+      checkbox.checked = false;
+      extra.classList.add('hidden');
     }
 
-    $('facts').innerHTML = rows.join('<br>');
-    $('forget').hidden = status.mode !== 'client';
+    confirmAction = action;
+    $('confirm-overlay').classList.remove('hidden');
   }
 
-  async function refresh() {
-    if (!invoke) {
-      say('The launcher is not available.', 'bad');
-      return;
-    }
-
-    try {
-      status = await invoke('till_status');
-    } catch (error) {
-      say(String(error), 'bad');
-      return;
-    }
-
-    showMode(status.mode);
-
-    if (status.mode === 'client') {
-      $('master-url').value = status.master_url || '';
-      $('till-name').value = status.till_name || '';
-    }
-
-    drawFacts();
+  function closeAsk() {
+    confirmAction = null;
+    $('confirm-overlay').classList.add('hidden');
   }
 
-  async function chooseMode(mode) {
-    showMode(mode);
+  $('confirm-cancel').addEventListener('click', closeAsk);
+  $('confirm-ok').addEventListener('click', async () => {
+    const action = confirmAction;
+    const checked = $('confirm-checkbox').checked;
+    closeAsk();
+    if (action) await action(checked);
+  });
 
+  // ------------------------------------------------------------------ role view
+
+  function showDraftRole(role) {
+    draftRole = role;
+
+    document.querySelectorAll('input[name=role]').forEach((input) => {
+      input.checked = input.value === role;
+    });
+
+    $('role-master').classList.toggle('sel', role === 'master');
+    $('role-client').classList.toggle('sel', role === 'client');
+    $('role-continue').disabled = !role;
+  }
+
+  function showStorageChoice(storage) {
+    draftStorage = storage;
+
+    document.querySelectorAll('input[name=storage]').forEach((input) => {
+      input.checked = input.value === storage;
+    });
+
+    $('storage-sqlite').classList.toggle('sel', storage === 'sqlite');
+    $('storage-mysql').classList.toggle('sel', storage === 'mysql');
+  }
+
+  function applyStorageAvailability() {
+    const mysql = $('storage-mysql');
+    const missing = !state.mariadb_available;
+
+    mysql.classList.toggle('disabled', missing);
+    mysql.querySelector('input').disabled = missing;
+    $('mysql-missing').classList.toggle('hidden', !missing);
+
+    if (missing && draftStorage === 'mysql') {
+      showStorageChoice('sqlite');
+    }
+  }
+
+  document.querySelectorAll('input[name=role]').forEach((input) => {
+    input.addEventListener('change', () => {
+      showDraftRole(input.value);
+      say('role-status', '', '');
+    });
+  });
+
+  document.querySelectorAll('input[name=storage]').forEach((input) => {
+    input.addEventListener('change', () => {
+      showStorageChoice(input.value);
+      say('role-status', '', '');
+    });
+  });
+
+  $('role-continue').addEventListener('click', async () => {
+    if (!draftRole) return;
+    say('role-status', '', '');
+
+    const button = $('role-continue');
+    const storage = draftStorage || state.db_storage || 'sqlite';
+
+    if (invoke && storage !== state.db_storage) {
+      button.disabled = true;
+
+      try {
+        state = await invoke('save_storage', { storage: storage });
+      } catch (error) {
+        say('role-status', String(error), 'bad');
+        button.disabled = false;
+        return;
+      }
+    }
+
+    if (draftRole === 'master') {
+      openMaster();
+    } else {
+      openCounter(false);
+    }
+  });
+
+  // ------------------------------------------------------------------ master view
+
+  function openMaster() {
+    $('master-address').textContent = state.shop_url || '-';
+    $('master-timezone').value = state.timezone || 'UTC';
+    say('master-status', '', '');
+    view('master');
+    $('master-timezone').focus();
+  }
+
+  $('master-back').addEventListener('click', () => {
+    showDraftRole('master');
+    say('role-status', '', '');
+    view('role');
+  });
+
+  $('master-copy').addEventListener('click', () => {
+    copy($('master-address').textContent, $('master-copy'));
+  });
+
+  $('master-finish').addEventListener('click', async () => {
     if (!invoke) return;
 
-    try {
-      status = await invoke('set_till_mode', { mode: mode });
-      drawFacts();
-      say('Saved. Restart InfoShop to apply it.', 'ok');
-    } catch (error) {
-      say(String(error), 'bad');
-    }
-  }
-
-  async function connect() {
-    if (!invoke) return;
-
-    const button = $('connect');
+    const button = $('master-finish');
     button.disabled = true;
-    say('Talking to the master...', 'busy');
+    say('master-status', 'Saving...', 'busy');
 
     try {
-      status = await invoke('register_till', {
-        masterUrl: $('master-url').value,
-        tillName: $('till-name').value,
-        email: $('email').value,
-        password: $('password').value
+      state = await invoke('save_timezone', {
+        timezone: $('master-timezone').value.trim() || 'UTC'
       });
-
-      showMode('client');
-      drawFacts();
-      $('password').value = '';
-      say('Connected. Restart InfoShop to start syncing.', 'ok');
+      state = await invoke('finish_master');
+      enterOverview('Saved. Restart InfoShop to start as the master.');
     } catch (error) {
-      say(String(error), 'bad');
+      say('master-status', String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  // ------------------------------------------------------------------ counter view
+
+  function resetCounterStep() {
+    $('step-credentials').classList.remove('hidden');
+    $('cred-summary').classList.add('hidden');
+    $('step-counter').classList.add('hidden');
+  }
+
+  function openCounter(edit) {
+    editing = Boolean(edit) && state.chosen && state.mode === 'client';
+
+    $('counter-title').textContent = editing ? 'This counter' : 'Counter';
+    $('code-panel').classList.toggle('hidden', editing);
+    $('manual-or').classList.toggle('hidden', editing);
+
+    $('master-url').value = state.master_url || '';
+    $('allow-untrusted').checked = !state.verify_tls;
+    $('email').value = '';
+    $('password').value = '';
+    $('counter-timezone').value = state.timezone || 'UTC';
+    $('counter-name').value = '';
+    $('setup-code-input').value = '';
+    $('code-untrusted').checked = false;
+
+    resetCounterStep();
+    say('client-status', '', '');
+    view('counter');
+    $('master-url').focus();
+  }
+
+  $('counter-back').addEventListener('click', () => {
+    if (editing || state.chosen) {
+      enterOverview('', true);
+    } else {
+      showDraftRole('client');
+      say('role-status', '', '');
+      view('role');
+    }
+  });
+
+  $('use-setup-code').addEventListener('click', async () => {
+    if (!invoke) return;
+
+    const code = $('setup-code-input').value.trim();
+    if (!code) {
+      say('client-status', 'Paste the setup code.', 'bad');
+      return;
+    }
+
+    const button = $('use-setup-code');
+    button.disabled = true;
+    say('client-status', 'Connecting...', 'busy');
+
+    try {
+      state = await invoke('apply_setup_code', {
+        code: code,
+        allowUntrusted: $('code-untrusted').checked
+      });
+      enterOverview('Connected. Restart InfoShop to start syncing.');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('next').addEventListener('click', nextStep);
+  $('save-counter').addEventListener('click', saveCounter);
+
+  ['master-url', 'email', 'password'].forEach((id) => {
+    $(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        nextStep();
+      }
+    });
+  });
+
+  $('setup-code-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      $('use-setup-code').click();
+    }
+  });
+
+  $('change-credentials').addEventListener('click', () => {
+    resetCounterStep();
+    say('client-status', '', '');
+    $('master-url').focus();
+  });
+
+  $('counter-picker').addEventListener('change', syncCounterName);
+
+  async function nextStep() {
+    if (!invoke) return;
+
+    const masterUrl = $('master-url').value.trim();
+    const email = $('email').value.trim();
+    const password = $('password').value;
+
+    if (!masterUrl || !email || !password) {
+      say('client-status', 'Fill in the master address, email and password.', 'bad');
+      return;
+    }
+
+    const button = $('next');
+    button.disabled = true;
+    say('client-status', 'Connecting...', 'busy');
+
+    try {
+      counters = await invoke('list_counters', {
+        masterUrl: masterUrl,
+        email: email,
+        password: password,
+        allowUntrusted: $('allow-untrusted').checked
+      }) || [];
+
+      fillPicker();
+
+      $('summary-text').textContent = masterUrl + ' \u00b7 ' + email +
+        ($('allow-untrusted').checked ? ' \u00b7 self-signed allowed' : '');
+      $('step-credentials').classList.add('hidden');
+      $('cred-summary').classList.remove('hidden');
+      $('step-counter').classList.remove('hidden');
+      say('client-status', '', '');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
     } finally {
       button.disabled = false;
     }
   }
 
-  async function forget() {
-    if (!invoke) return;
+  function fillPicker() {
+    const picker = $('counter-picker');
+    counterLabels = {};
+    picker.innerHTML = '';
 
-    try {
-      status = await invoke('forget_master');
-      showMode('master');
-      drawFacts();
-      say('The master was forgotten.', 'ok');
-    } catch (error) {
-      say(String(error), 'bad');
+    const hasCurrent = editing && state.client_id &&
+      counters.some((counter) => counter.client_id === state.client_id);
+
+    if (editing && state.client_id && !hasCurrent) {
+      const keep = document.createElement('option');
+      keep.value = state.client_id;
+      keep.textContent = (state.counter_name || 'Current counter') +
+        (state.register_no != null ? ' \u2014 register ' + state.register_no : '');
+      picker.appendChild(keep);
+      counterLabels[state.client_id] = state.counter_name || 'Counter';
+    }
+
+    counters.forEach((counter) => {
+      counterLabels[counter.client_id] = counter.label;
+
+      const option = document.createElement('option');
+      option.value = counter.client_id;
+      option.textContent = counter.label + ' \u2014 register ' + counter.register_no +
+        (counter.status === 'active' ? '' : ' (' + counter.status + ')');
+      picker.appendChild(option);
+    });
+
+    const fresh = document.createElement('option');
+    fresh.value = NEW_COUNTER;
+    fresh.textContent = 'New counter';
+    picker.appendChild(fresh);
+
+    if (editing && state.client_id && Array.from(picker.options).some((o) => o.value === state.client_id)) {
+      picker.value = state.client_id;
+    } else if (counters.length) {
+      picker.value = counters[0].client_id;
+    } else {
+      picker.value = NEW_COUNTER;
+    }
+
+    syncCounterName();
+  }
+
+  function syncCounterName() {
+    const isNew = $('counter-picker').value === NEW_COUNTER;
+    $('counter-name-field').classList.toggle('hidden', !isNew);
+    $('counter-name').disabled = !isNew;
+
+    if (isNew) {
+      $('counter-name').placeholder = 'Counter ' + (counters.length + 1);
+    } else {
+      $('counter-name').value = '';
     }
   }
 
-  async function test() {
+  async function saveCounter() {
     if (!invoke) return;
 
-    say('Asking the master...', 'busy');
-
-    try {
-      const report = await invoke('test_connection');
-      say(report.message, report.ok ? 'ok' : 'bad');
-    } catch (error) {
-      say(String(error), 'bad');
+    const selected = $('counter-picker').value;
+    if (!selected) {
+      say('client-status', 'Choose a counter.', 'bad');
+      return;
     }
-  }
 
-  async function sync() {
-    if (!invoke) return;
+    const newCounter = selected === NEW_COUNTER;
+    const clientId = newCounter ? null : selected;
+    const name = newCounter
+      ? ($('counter-name').value.trim() || 'Counter ' + (counters.length + 1))
+      : (counterLabels[selected] || state.counter_name || 'Counter');
 
-    const button = $('sync');
+    const button = $('save-counter');
     button.disabled = true;
-    say('Syncing with the master...', 'busy');
+    say('client-status', 'Saving...', 'busy');
+
+    try {
+      state = await invoke('save_timezone', {
+        timezone: $('counter-timezone').value.trim() || 'UTC'
+      });
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+      button.disabled = false;
+      return;
+    }
+
+    if (editing && state.client_id && newCounter) {
+      button.disabled = false;
+      ask(
+        'New invoice series',
+        'This counter gets a new invoice series. Earlier invoices stay on the old master.',
+        'Create counter',
+        () => doRegister(newCounter, clientId, name, button)
+      );
+      return;
+    }
+
+    if (editing && state.client_id && clientId && clientId !== state.client_id) {
+      button.disabled = false;
+      ask(
+        'Another counter',
+        'This computer takes over another counter and its invoice series.',
+        'Use this counter',
+        () => doRegister(newCounter, clientId, name, button)
+      );
+      return;
+    }
+
+    await doRegister(newCounter, clientId, name, button);
+  }
+
+  async function doRegister(newCounter, clientId, name, button) {
+    button.disabled = true;
+    say('client-status', 'Connecting...', 'busy');
+
+    try {
+      state = await invoke('register_counter', {
+        masterUrl: $('master-url').value,
+        counterName: name,
+        email: $('email').value,
+        password: $('password').value,
+        clientId: clientId,
+        newCounter: newCounter,
+        allowUntrusted: $('allow-untrusted').checked
+      });
+
+      enterOverview('Connected. Restart InfoShop to start syncing.');
+    } catch (error) {
+      say('client-status', String(error), 'bad');
+      button.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ overview
+
+  /// Shows the first-run screen: role and database choice.
+  function enterFirstRun(notice) {
+    applyStorageAvailability();
+    const initialStorage = state.db_storage === 'mysql' && state.mariadb_available
+      ? 'mysql'
+      : 'sqlite';
+    showStorageChoice(initialStorage);
+    showDraftRole(null);
+
+    editing = false;
+    counters = [];
+    counterLabels = {};
+    say('master-status', '', '');
+    say('client-status', '', '');
+    say('overview-status', '', '');
+    view('role');
+
+    if (notice) {
+      // The role-status line is cleared as soon as a role is picked.
+      say('role-status', notice, 'ok');
+    }
+  }
+
+  async function enterOverview(notice, quiet) {
+    if (quiet) {
+      say('overview-status', '', '');
+    }
+
+    try {
+      status = await invoke('counter_status');
+    } catch (error) {
+      /* the setup state alone is enough for the overview */
+    }
+
+    drawOverview();
+    if (notice) say('overview-status', notice, 'ok');
+    view('overview');
+  }
+
+  function storageLabel(value) {
+    return value === 'sqlite' ? 'SQLite' : 'MariaDB';
+  }
+
+  function storageSummary() {
+    return '<div class="summary-line">' +
+      '<span class="label">Database</span>' +
+      '<span><b>' + storageLabel(state.db_storage) + '</b>' +
+        (state.db_storage === 'sqlite' ? ' \u00b7 data/infoshop.sqlite' : '') +
+      '</span>' +
+    '</div>';
+  }
+
+  function drawOverview() {
+    const isMaster = state.mode !== 'client';
+    $('overview-timezone').value = state.timezone || 'UTC';
+    $('overview-status').className = 'status';
+
+    if (isMaster) {
+      $('overview-title').textContent = 'Master';
+      $('overview-subtitle').textContent = '';
+      $('overview-subtitle').classList.add('hidden');
+      $('overview-summary').innerHTML =
+        '<div class="summary-line">' +
+          '<span class="label">Counters reach this computer at</span>' +
+          '<span class="copy-row">' +
+            '<code>' + esc(state.shop_url || status.lan_address || '-') + '</code>' +
+            '<button class="ghost small" id="overview-copy">Copy</button>' +
+          '</span>' +
+        '</div>' +
+        storageSummary();
+
+      $('sync-now').classList.add('hidden');
+      $('fresh-resync').classList.add('hidden');
+      $('forget-master').classList.add('hidden');
+
+      const copyButton = $('overview-copy');
+      if (copyButton) {
+        copyButton.addEventListener('click', () => copy(state.shop_url || status.lan_address || '', copyButton));
+      }
+    } else {
+      const name = state.counter_name || 'Counter';
+      $('overview-title').textContent = name;
+      $('overview-subtitle').textContent = '';
+      $('overview-subtitle').classList.add('hidden');
+
+      const badge = state.ready
+        ? '<span class="badge ok">Connected</span>'
+        : '<span class="badge warn">Not connected</span>';
+
+      let html =
+        '<div class="summary-line">' +
+          '<span class="label">Master ' + badge + '</span>' +
+          '<span class="copy-row">' +
+            '<code>' + esc(state.master_url || '-') + '</code>' +
+            '<button class="ghost small" id="overview-edit">Edit</button>' +
+          '</span>' +
+        '</div>' +
+        '<div class="summary-line">' +
+          '<span class="label">Counter</span>' +
+          '<span><b>' + esc(name) + '</b>' +
+            (state.register_no != null ? ' \u00b7 register <b>' + esc(state.register_no) + '</b>' : '') +
+          '</span>' +
+        '</div>' +
+        storageSummary();
+
+      if (!state.ready) {
+        html += '<div class="notice">Not connected. Press Edit to finish the connection.</div>';
+      }
+
+      $('overview-summary').innerHTML = html;
+      $('sync-now').classList.remove('hidden');
+      $('fresh-resync').classList.remove('hidden');
+      $('forget-master').classList.remove('hidden');
+
+      const editButton = $('overview-edit');
+      if (editButton) {
+        editButton.addEventListener('click', () => openCounter(true));
+      }
+    }
+  }
+
+  $('save-timezone').addEventListener('click', async () => {
+    if (!invoke) return;
+
+    const button = $('save-timezone');
+    button.disabled = true;
+
+    try {
+      state = await invoke('save_timezone', {
+        timezone: $('overview-timezone').value.trim() || 'UTC'
+      });
+      $('overview-timezone').value = state.timezone || 'UTC';
+      say('overview-status', 'Saved. Restart InfoShop to apply.', 'ok');
+    } catch (error) {
+      say('overview-status', String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('change-role').addEventListener('click', () => {
+    const target = state.mode === 'master' ? 'client' : 'master';
+
+    if (target === 'client') {
+      ask(
+        'Turn this computer into a counter?',
+        "It stops being the shop's server, and the other counters can no longer reach it.",
+        'Turn into a counter',
+        () => doSwitchRole('client')
+      );
+    } else {
+      ask(
+        'Turn this computer into the master?',
+        'It stops syncing with ' + (state.master_url || 'its master') + '. Join its counter from the master\'s Counters page afterwards.',
+        'Turn into the master',
+        () => doSwitchRole('master')
+      );
+    }
+  });
+
+  async function doSwitchRole(mode) {
+    if (!invoke) return;
+
+    try {
+      state = await invoke('switch_role', { mode: mode, confirm: true });
+      enterOverview('Saved. Restart InfoShop to apply the new role.');
+    } catch (error) {
+      say('overview-status', String(error), 'bad');
+    }
+  }
+
+  $('fresh-resync').addEventListener('click', () => {
+    ask(
+      'Fresh resync from the master?',
+      'InfoShop first sends the sales, customers and cash movements that are still waiting for the master. ' +
+      'If anything cannot be sent, the resync stops and nothing is changed. Otherwise the local database is backed up ' +
+      'and every product, price, stock, customer and setting is downloaded from the master again; ' +
+      'the sales, receipts and register of this counter stay. Do not sell while it runs.',
+      'Resync now',
+      async () => {
+        const button = $('fresh-resync');
+        button.disabled = true;
+        say('overview-status', 'Resyncing with the master…', 'busy');
+
+        try {
+          const message = await invoke('fresh_resync');
+          say('overview-status', message || 'Fresh resync complete.', 'ok');
+        } catch (error) {
+          say('overview-status', String(error), 'bad');
+        } finally {
+          button.disabled = false;
+        }
+      }
+    );
+  });
+
+  $('reset-setup').addEventListener('click', () => {
+    ask(
+      'Reset this installation?',
+      'InfoShop stops and this computer forgets its role, its master connection and its database choice. ' +
+      'The first-run setup opens again, so you can choose the role and the database (SQLite or MariaDB) again. ' +
+      'Existing data is kept unless you tick the box below; the database you choose next is used as it is ' +
+      '(or created fresh if it is missing). Finish the setup and press Restart to apply it.',
+      'Reset to setup',
+      async (eraseData) => {
+        try {
+          state = await invoke('reset_installation', {
+            confirm: true,
+            eraseData: Boolean(eraseData)
+          });
+          enterFirstRun(eraseData
+            ? 'Setup was reset and the current database was erased. Choose the role and the database for this computer.'
+            : 'Setup was reset. Choose the role and the database for this computer.');
+        } catch (error) {
+          say('overview-status', String(error), 'bad');
+        }
+      },
+      { checkboxLabel: 'Also erase the current database (cannot be undone)', checked: false }
+    );
+  });
+
+  $('sync-now').addEventListener('click', async () => {
+    if (!invoke) return;
+
+    const button = $('sync-now');
+    button.disabled = true;
+    say('overview-status', 'Syncing...', 'busy');
 
     try {
       const message = await invoke('sync_now');
-      say(message, 'ok');
+      say('overview-status', message, 'ok');
     } catch (error) {
-      say(String(error), 'bad');
+      say('overview-status', String(error), 'bad');
     } finally {
       button.disabled = false;
     }
-  }
+  });
+
+  $('forget-master').addEventListener('click', async () => {
+    if (!invoke) return;
+
+    try {
+      state = await invoke('forget_master');
+      enterOverview('The master was forgotten. Restart InfoShop to start as the master.');
+    } catch (error) {
+      say('overview-status', String(error), 'bad');
+    }
+  });
 
   async function restart() {
     if (!invoke) return;
@@ -323,22 +1131,40 @@
     try {
       await invoke('restart_app');
     } catch (error) {
-      say(String(error), 'bad');
+      say('overview-status', String(error), 'bad');
     }
   }
 
-  document.querySelectorAll('input[name=mode]').forEach((input) => {
-    input.addEventListener('change', () => chooseMode(input.value));
-  });
+  $('overview-restart').addEventListener('click', restart);
+  $('overview-done').addEventListener('click', () => window.close());
 
-  $('connect').addEventListener('click', connect);
-  $('test').addEventListener('click', test);
-  $('sync').addEventListener('click', sync);
-  $('forget').addEventListener('click', forget);
-  $('restart').addEventListener('click', restart);
-  $('done').addEventListener('click', () => window.close());
+  // ------------------------------------------------------------------ boot
 
-  refresh();
+  async function boot() {
+    if (!invoke) {
+      say('role-status', 'The launcher is not available.', 'bad');
+      return;
+    }
+
+    try {
+      state = await invoke('setup_state');
+    } catch (error) {
+      say('role-status', String(error), 'bad');
+      return;
+    }
+
+    if (!state.chosen) {
+      enterFirstRun('');
+    } else {
+      try {
+        status = await invoke('counter_status');
+      } catch (error) { /* the setup state is enough */ }
+      drawOverview();
+      view('overview');
+    }
+  }
+
+  boot();
 </script>
 </body>
 </html>

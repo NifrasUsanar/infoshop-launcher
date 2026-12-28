@@ -6,14 +6,15 @@
 //!   * by default in its own native window (Tauri),
 //!   * with `--browser` in the user's default browser.
 //!
-//! The launcher also owns the till configuration: whether this installation
+//! The launcher also owns the counter configuration: whether this installation
 //! is the shop's master or a client, and which master a client talks to.
 //! It lives in `data/pos.conf` and is handed to the application through the
 //! generated `.env` and the environment of the PHP process.
 //!
 //! Usage: `infoshop-pos.exe [--root <bundle-folder>] [--browser] [--no-browser]
-//!         [--master | --client] [--master-url <url>] [--setup] [--reset-till]
-//!         [--timezone <name>] [--register --till-name <name>]`
+//!         [--master | --client] [--master-url <url>] [--setup] [--reset-counter]
+//!         [--timezone <name>] [--register --counter-name <name>]
+//!         [--setup-code <code>]`
 
 mod boot;
 mod bootstrap;
@@ -23,18 +24,17 @@ mod layout;
 mod pos;
 mod registration;
 mod servers;
+mod setupcode;
 mod storage;
-mod tray;
 mod util;
 mod window;
-mod wizard;
 
 use crate::pos::PosMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 /// How the application is presented to the user.
-enum Mode {
+pub(crate) enum Mode {
     /// Native window (Tauri).
     Window,
     /// Default browser; `open` controls whether the browser is launched.
@@ -49,14 +49,20 @@ struct Options {
     set_mode: Option<PosMode>,
     /// The address of the master a client talks to.
     master_url: Option<String>,
-    /// Open the till setup window.
+    /// Open the counter setup window.
     setup: bool,
-    /// Register this till with a master, without a window.
+    /// Register this counter with a master, without a window.
     register: bool,
-    /// The name this till carries on the master.
-    till_name: Option<String>,
+    /// The name this counter carries on the master.
+    counter_name: Option<String>,
+    /// The id of the counter of the master this installation takes over.
+    counter_id: Option<String>,
     /// Forget the master and become a master again.
-    reset_till: bool,
+    reset_counter: bool,
+    /// Install this counter from a setup code the master handed out.
+    setup_code: Option<String>,
+    /// Trust a master with a self-signed certificate (headless install).
+    allow_untrusted: bool,
     /// The timezone of the shop (`Asia/Colombo`, `UTC`, ...).
     timezone: Option<String>,
     help: bool,
@@ -73,24 +79,10 @@ fn main() {
         return;
     }
 
-    // The flags that change the till configuration do nothing else: they
-    // change it and stop. The application is started separately.
-    if options.changes_till() {
-        if let Err(message) = apply_options(&options) {
-            fatal(&message);
-        }
-
-        match describe_till(&options) {
-            Ok(message) => finish_headless(&message),
-            Err(message) => fatal(&message),
-        }
-
-        return;
-    }
-
-    // A till may also register itself without a window, for scripted installs.
-    if options.register {
-        match register_till(&options) {
+    // A counter can be installed from a setup code without a window, for
+    // scripted installs. It needs no master administrator password.
+    if options.setup_code.is_some() {
+        match install_from_setup_code(&options) {
             Ok(message) => {
                 finish_headless(&message);
                 return;
@@ -99,28 +91,61 @@ fn main() {
         }
     }
 
+    // A counter may also register itself without a window, for scripted installs.
+    // It comes before the flags that only change the configuration, so that
+    // one command can point the counter at a master and register it there.
+    if options.register {
+        if let Err(message) = apply_options(&options) {
+            fatal(&message);
+        }
+
+        match register_counter(&options) {
+            Ok(message) => {
+                finish_headless(&message);
+                return;
+            }
+            Err(message) => fatal(&message),
+        }
+    }
+
+    // The flags that change the counter configuration do nothing else: they
+    // change it and stop. The application is started separately.
+    if options.changes_counter() {
+        if let Err(message) = apply_options(&options) {
+            fatal(&message);
+        }
+
+        match describe_counter(&options) {
+            Ok(message) => finish_headless(&message),
+            Err(message) => fatal(&message),
+        }
+
+        return;
+    }
+
     if let Err(message) = run(options) {
         fatal(&message);
     }
 }
 
 impl Options {
-    /// Do the flags ask for a change of the till configuration?
-    fn changes_till(&self) -> bool {
+    /// Do the flags ask for a change of the counter configuration?
+    fn changes_counter(&self) -> bool {
         self.set_mode.is_some()
             || self.master_url.is_some()
-            || self.reset_till
+            || self.reset_counter
             || self.timezone.is_some()
     }
 }
 
-/// Describes the till configuration after the change.
-fn describe_till(options: &Options) -> Result<String, String> {
+/// Describes the counter configuration after the change.
+fn describe_counter(options: &Options) -> Result<String, String> {
     let layout = layout::Layout::resolve(options.root.clone())?;
     let _ = std::fs::create_dir_all(&layout.logs_dir);
     util::init_log(&layout.logs_dir.join("launcher.log"));
 
-    let config = pos::PosConfig::load(&layout.pos_config_path());
+    let mut config = pos::PosConfig::load(&layout.pos_config_path());
+    config.resolve_storage(layout.default_storage());
 
     let message = match config.mode {
         pos::PosMode::Master => format!(
@@ -128,7 +153,7 @@ fn describe_till(options: &Options) -> Result<String, String> {
             config.timezone
         ),
         pos::PosMode::Client => format!(
-            "This installation is a till of {}. It keeps its client id {} and invoices under register {}. Timezone: {}.",
+            "This installation is a counter of {}. It keeps its client id {} and invoices under register {}. Timezone: {}.",
             config.master_url.clone().unwrap_or_else(|| "-".to_string()),
             config.client_id.clone().unwrap_or_else(|| "-".to_string()),
             config.register_no.map(|no| no.to_string()).unwrap_or_else(|| "-".to_string()),
@@ -139,18 +164,20 @@ fn describe_till(options: &Options) -> Result<String, String> {
     Ok(message)
 }
 
-/// Registers this installation as a till of a master, without a window.
+/// Registers this installation as a counter of a master, without a window.
 ///
 /// The credentials come from the environment (`INFOSHOP_TILL_EMAIL` and
 /// `INFOSHOP_TILL_PASSWORD`) so that they never appear in the list of
 /// running programs.
-fn register_till(options: &Options) -> Result<String, String> {
+fn register_counter(options: &Options) -> Result<String, String> {
     let layout = layout::Layout::resolve(options.root.clone())?;
     let _ = std::fs::create_dir_all(&layout.logs_dir);
     util::init_log(&layout.logs_dir.join("launcher.log"));
 
     let path = layout.pos_config_path();
     let mut config = pos::PosConfig::load(&path);
+    config.resolve_storage(layout.default_storage());
+    let fresh_counter = !config.mode_chosen;
 
     let master_url = options
         .master_url
@@ -164,30 +191,76 @@ fn register_till(options: &Options) -> Result<String, String> {
     let password = std::env::var("INFOSHOP_TILL_PASSWORD")
         .map_err(|_| "Set INFOSHOP_TILL_PASSWORD to that administrator's password.".to_string())?;
 
-    let till_name = options
-        .till_name
+    let counter_name = options
+        .counter_name
         .clone()
-        .or_else(|| config.till_name.clone())
+        .or_else(|| config.counter_name.clone())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "Till".to_string());
+        .unwrap_or_else(|| "Counter".to_string());
 
-    let registered = registration::register(
-        &master_url,
-        &till_name,
-        &email,
-        &password,
-        config.client_id.as_deref(),
-    )
-    .map_err(|e| format!("The till could not be registered: {e}"))?;
+    // Asking for a new counter explicitly leaves the picker empty; otherwise
+    // the picked id - or the one this installation already is - is kept.
+    let picked = options
+        .counter_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let claim = match picked.or(config.client_id.as_deref()) {
+        Some(id) => registration::Claim::Keep(id),
+        None => registration::Claim::New,
+    };
 
-    registration::apply(&mut config, &master_url, &registered, &till_name);
+    let registered = registration::register(&master_url, &counter_name, &email, &password, claim)
+        .map_err(|e| format!("The counter could not be registered: {e}"))?;
+
+    registration::apply(&mut config, &master_url, &registered, &counter_name);
     config
         .save(&path)
-        .map_err(|e| format!("The till configuration could not be written: {e}"))?;
+        .map_err(|e| format!("The counter configuration could not be written: {e}"))?;
+
+    if fresh_counter && config.mode == PosMode::Client {
+        boot::mark_fresh_counter(&layout)?;
+    }
 
     Ok(format!(
-        "till \"{}\" registered at {master_url} as {} (register {})",
-        till_name, registered.client_id, registered.register_no
+        "counter \"{}\" registered at {master_url} as {} (register {})",
+        counter_name, registered.client_id, registered.register_no
+    ))
+}
+
+/// Installs this installation as a counter from a setup code, without a window.
+///
+/// The code is checked against its master first - the master has to accept
+/// its token - and only then saved.
+fn install_from_setup_code(options: &Options) -> Result<String, String> {
+    let layout = layout::Layout::resolve(options.root.clone())?;
+    let _ = std::fs::create_dir_all(&layout.logs_dir);
+    util::init_log(&layout.logs_dir.join("launcher.log"));
+
+    let path = layout.pos_config_path();
+    let mut config = pos::PosConfig::load(&path);
+    config.resolve_storage(layout.default_storage());
+    let fresh_counter = !config.mode_chosen;
+
+    let text = options.setup_code.as_deref().unwrap_or("");
+    let code = setupcode::parse(text)?;
+
+    pos::apply_code(&mut config, &code, options.allow_untrusted)
+        .map_err(|e| format!("The counter could not be set up: {e}"))?;
+    config
+        .save(&path)
+        .map_err(|e| format!("The counter configuration could not be written: {e}"))?;
+
+    if fresh_counter && config.mode == PosMode::Client {
+        boot::mark_fresh_counter(&layout)?;
+    }
+
+    Ok(format!(
+        "counter \"{}\" set up at {} as {} (invoices {})",
+        code.counter_name.as_deref().unwrap_or(&code.client_id),
+        code.master_url,
+        code.client_id,
+        code.register_no.map(|no| no.to_string()).unwrap_or_else(|| "-".to_string()),
     ))
 }
 
@@ -199,8 +272,11 @@ fn parse_args() -> Options {
         master_url: None,
         setup: false,
         register: false,
-        till_name: None,
-        reset_till: false,
+        counter_name: None,
+        counter_id: None,
+        reset_counter: false,
+        setup_code: None,
+        allow_untrusted: false,
         timezone: None,
         help: false,
     };
@@ -214,10 +290,13 @@ fn parse_args() -> Options {
             "--master" => options.set_mode = Some(PosMode::Master),
             "--client" => options.set_mode = Some(PosMode::Client),
             "--master-url" => options.master_url = args.next(),
-            "--till-name" => options.till_name = args.next(),
+            "--counter-name" | "--till-name" => options.counter_name = args.next(),
+            "--counter-id" | "--till-id" => options.counter_id = args.next(),
             "--setup" | "--register-window" => options.setup = true,
             "--register" => options.register = true,
-            "--reset-till" => options.reset_till = true,
+            "--reset-counter" | "--reset-till" => options.reset_counter = true,
+            "--setup-code" => options.setup_code = args.next(),
+            "--allow-untrusted" => options.allow_untrusted = true,
             "--timezone" => options.timezone = args.next(),
             "--help" | "-h" | "/?" => options.help = true,
             _ => {}
@@ -227,11 +306,11 @@ fn parse_args() -> Options {
     options
 }
 
-/// Applies the till flags to the saved configuration.
+/// Applies the counter flags to the saved configuration.
 fn apply_options(options: &Options) -> Result<(), String> {
     if options.set_mode.is_none()
         && options.master_url.is_none()
-        && !options.reset_till
+        && !options.reset_counter
         && options.timezone.is_none()
     {
         return Ok(());
@@ -240,10 +319,12 @@ fn apply_options(options: &Options) -> Result<(), String> {
     let layout = layout::Layout::resolve(options.root.clone())?;
     let path = layout.pos_config_path();
     let mut config = pos::PosConfig::load(&path);
+    config.resolve_storage(layout.default_storage());
+    let fresh_counter = !config.mode_chosen;
 
-    if options.reset_till {
+    if options.reset_counter {
         config.reset();
-        util::log("the till was reset - this installation is a master again");
+        util::log("the counter was reset - this installation is a master again");
     }
 
     if let Some(timezone) = &options.timezone {
@@ -260,7 +341,16 @@ fn apply_options(options: &Options) -> Result<(), String> {
     }
 
     if let Some(mode) = options.set_mode {
-        config.mode = mode;
+        match mode {
+            PosMode::Master => {
+                let port = config.http_port.unwrap_or(pos::MASTER_HTTP_PORT);
+                config.become_master(port);
+            }
+            PosMode::Client => {
+                config.mode = PosMode::Client;
+                config.mode_chosen = true;
+            }
+        }
     }
 
     if let Some(url) = &options.master_url {
@@ -273,41 +363,32 @@ fn apply_options(options: &Options) -> Result<(), String> {
         config.master_url = Some(url.trim_end_matches('/').to_string());
     }
 
-    config.save(&path)
+    config.save(&path)?;
+
+    if fresh_counter && config.mode == PosMode::Client {
+        boot::mark_fresh_counter(&layout)?;
+    }
+
+    Ok(())
 }
 
 fn run(options: Options) -> Result<(), String> {
-    // Single instance: one launcher (and one database) per machine.
+    // The certificate setting of the master: every call the launcher makes
+    // goes through the HTTP client.
+    if let Ok(layout) = layout::Layout::resolve(options.root.clone()) {
+        pos::PosConfig::load(&layout.pos_config_path()).sync_tls_setting();
+    }
+
+    // Single instance: one launcher (and one database) per machine. The
+    // single-instance plugin of the window brings the first launcher forward.
     if !acquire_single_instance() {
         util::log("another launcher instance is already running - exiting");
-        if matches!(options.mode, Mode::Window) {
-            fatal("InfoShop POS is already running.\n\nOpen it from the taskbar tray icon.");
-        }
         return Ok(());
     }
 
-    match options.mode {
-        Mode::Window => window::run(options.root, options.setup),
-        Mode::Browser { open } => {
-            if options.setup {
-                fatal(
-                    "The till setup needs the application window.\n\n\
-                     Start InfoShop POS without --browser and pick \"Till setup\" in the tray menu.",
-                );
-            }
-
-            let mut started = boot::start(options.root)?;
-            if open {
-                util::log(&format!("opening browser at {}", started.url));
-                tray::open_browser(&started.url);
-            }
-            // Runs until the user picks "Quit" in the tray.
-            tray::run(&started.url)?;
-            started.servers.stop();
-            util::log("launcher stopped");
-            Ok(())
-        }
-    }
+    // Both modes run the Tauri app: it owns the tray and the setup window.
+    // Browser mode simply opens no application window, only the browser.
+    window::run(options.root, options.setup, options.mode)
 }
 
 /// Creates a named mutex; `false` when another instance already owns it.
@@ -377,14 +458,22 @@ InfoShop POS launcher
   --browser          show the application in the default browser
   --no-browser       start without opening the browser
   --master           run this installation as the master (the shop's server)
-  --client           run this installation as a client (a till)
+  --client           run this installation as a client (a counter)
   --master-url <url> the master a client talks to (http:// or https://)
-  --setup            open the till setup window
-  --register         register this till with a master, without a window
-  --till-name <name> the name this till carries on the master
-  --reset-till       forget the master and become a master again
+  --setup            open the setup window (role, connection and sync)
+  --setup-code <code> join a master from its setup code, without a window
+  --allow-untrusted  allow a master with a self-signed certificate (with --setup-code)
+  --register         register this counter with a master, without a window
+  --counter-name <name> the name this counter carries on the master
+  --counter-id <id>    take over this counter of the master, keeping its numbers
+  --reset-counter      forget the master and become a master again
   --timezone <name>  the timezone of the shop (IANA name, e.g. Asia/Colombo)
   --help             show this text
+
+  The old names of the flags still work: --till-name, --till-id and --reset-till.
+
+  A headless installation from a setup code needs no password:
+    infoshop-pos.exe --setup-code \"infoshop://setup?m=...&c=...&t=...\"
 
   A headless registration takes its credentials from the environment:
     set INFOSHOP_TILL_EMAIL=admin@example.com

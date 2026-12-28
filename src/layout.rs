@@ -111,7 +111,7 @@ impl Layout {
         }
     }
 
-    /// The till configuration: master or client, and the master it talks to.
+    /// The counter configuration: master or client, and the master it talks to.
     pub fn pos_config_path(&self) -> PathBuf {
         self.data_dir.join("pos.conf")
     }
@@ -119,11 +119,23 @@ impl Layout {
     /// Is the portable MariaDB of this installation there?
     ///
     /// MariaDB is not bundled with the SQLite package; it is downloaded when
-    /// a shop switches to MariaDB mode. The "download MariaDB" step of the
-    /// SQLite plan is still open, so nothing calls this yet.
-    #[allow(dead_code)]
+    /// a shop switches to MariaDB mode.
     pub fn mariadb_available(&self) -> bool {
         self.mariadb_bin.join("mysqld.exe").exists()
+    }
+
+    /// Where the data of this installation lives, when it has not chosen yet.
+    ///
+    /// The bundle decides: a bundle that carries MariaDB is a MariaDB
+    /// installation, a bundle without it keeps its data in a SQLite file. A
+    /// fresh installation therefore never has to ask, and it never ends up
+    /// with a MariaDB server that was never started.
+    pub fn default_storage(&self) -> crate::pos::DbStorage {
+        if self.mariadb_available() {
+            crate::pos::DbStorage::Mysql
+        } else {
+            crate::pos::DbStorage::Sqlite
+        }
     }
 
     /// Checks the bundle for the parts the storage mode needs.
@@ -145,11 +157,9 @@ impl Layout {
                     missing.push("mariadb/bin/mysqld.exe");
                 }
 
-                // The data directory is only required for a shipped bundle;
-                // in development it is created and initialised on the fly.
-                if !self.dev_mode && !self.datadir.exists() {
-                    missing.push("data/mysql (database)");
-                }
+                // The data directory is not required up front: a bundle that
+                // erased its database on reset (or a development checkout)
+                // creates and initialises it on the next start.
             }
             crate::pos::DbStorage::Sqlite => {
                 // The file itself is created on the fly; only the directory

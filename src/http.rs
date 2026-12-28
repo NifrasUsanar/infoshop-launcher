@@ -1,19 +1,41 @@
-//! A very small HTTP client, used by the till setup to talk to the master.
+//! A very small HTTP client, used by the counter setup to talk to the master.
 //!
-//! The launcher talks to the master exactly once - to register this till - so
+//! The launcher talks to the master exactly once - to register this counter - so
 //! it does not need a full HTTP stack. The calls go through WinHTTP, the
 //! Windows HTTP stack, which keeps the launcher free of extra dependencies
 //! and supports HTTPS through the system's own certificate store.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::util;
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetOption, WinHttpSetTimeouts, SECURITY_FLAG_IGNORE_CERT_CN_INVALID,
+    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
+    SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
+
+/// Should an HTTPS master with a certificate this machine does not trust (a
+/// self-signed one) still be accepted?
+///
+/// Off by default: a certificate is what tells this counter it is talking to
+/// its own master. It is turned on only when the shop owner chooses it, and
+/// then the same choice is written into the `.env` so the application's sync
+/// client accepts the certificate too.
+static TLS_INSECURE: AtomicBool = AtomicBool::new(false);
+
+/// Sets whether untrusted certificates are accepted.
+pub fn set_insecure_tls(insecure: bool) {
+    TLS_INSECURE.store(insecure, Ordering::SeqCst);
+}
+
+/// Are untrusted certificates accepted?
+pub fn insecure_tls() -> bool {
+    TLS_INSECURE.load(Ordering::SeqCst)
+}
 
 /// The answer of a request.
 pub struct Response {
@@ -31,7 +53,7 @@ pub fn get_json(url: &str) -> Result<Response, String> {
     request("GET", url, None, &[])
 }
 
-/// Reads a url with headers of its own - the token and the id of the till.
+/// Reads a url with headers of its own - the token and the id of the counter.
 pub fn get_json_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<Response, String> {
     request("GET", url, None, headers)
 }
@@ -99,6 +121,22 @@ unsafe fn perform(
     if request.is_null() {
         WinHttpCloseHandle(connection);
         return Err(format!("cannot open a request to {}", target.host));
+    }
+
+    // A self-signed master: only when the shop owner asked for it, and only
+    // for this request, does the certificate check get lifted.
+    if target.secure && insecure_tls() {
+        let ignore: u32 = SECURITY_FLAG_IGNORE_UNKNOWN_CA
+            | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+            | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+            | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+
+        WinHttpSetOption(
+            request,
+            WINHTTP_OPTION_SECURITY_FLAGS,
+            &ignore as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 
     let headers = util::wide(&header_string(extra_headers));
@@ -301,9 +339,18 @@ fn escape(value: &str) -> String {
 /// The launcher only reads the answers of its own master, so a small reader
 /// is enough - and it keeps the launcher free of a JSON library.
 pub fn json_field(body: &str, key: &str) -> Option<String> {
+    json_field_in(body, key)
+}
+
+/// Reads a field out of a piece of a JSON answer.
+///
+/// The same reader, but looking only inside the piece it is given - so a
+/// field of one object of an array is not confused with the same field of
+/// another object.
+pub fn json_field_in(text: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
-    let start = body.find(&needle)? + needle.len();
-    let rest = body[start..].trim_start();
+    let start = text.find(&needle)? + needle.len();
+    let rest = text[start..].trim_start();
 
     let rest = rest.strip_prefix(':')?.trim_start();
 
@@ -333,4 +380,77 @@ pub fn json_field(body: &str, key: &str) -> Option<String> {
         .unwrap_or(rest.len());
 
     Some(rest[..end].to_string())
+}
+
+/// The objects of an array, as they stand in the answer.
+///
+/// Each object is returned as the text it occupies, so the fields of one
+/// object can be read with `json_field_in` without the fields of its
+/// neighbours getting in the way.
+pub fn json_array(body: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let start = match body.find(&needle) {
+        Some(index) => index + needle.len(),
+        None => return Vec::new(),
+    };
+
+    let rest = body[start..].trim_start();
+    let rest = match rest.strip_prefix(':') {
+        Some(rest) => rest.trim_start(),
+        None => return Vec::new(),
+    };
+
+    if !rest.starts_with('[') {
+        return Vec::new();
+    }
+
+    let mut objects = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for character in rest.chars() {
+        if in_string {
+            current.push(character);
+
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+
+            continue;
+        }
+
+        match character {
+            '"' => {
+                in_string = true;
+                current.push(character);
+            }
+            '{' => {
+                depth += 1;
+                current.push(character);
+            }
+            '}' => {
+                depth -= 1;
+                current.push(character);
+
+                if depth == 0 {
+                    objects.push(current.trim().to_string());
+                    current.clear();
+                }
+            }
+            ']' if depth == 0 => break,
+            _ => {
+                if depth > 0 {
+                    current.push(character);
+                }
+            }
+        }
+    }
+
+    objects
 }
