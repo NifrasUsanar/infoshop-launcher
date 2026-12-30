@@ -322,10 +322,20 @@ Useful flags for `scripts/package.ps1`:
 
 | Flag            | Effect                                    |
 |-----------------|-------------------------------------------|
+| `-Version <v>`  | override the app version written to `version.json` |
+| `-SkipTests`    | skip the Laravel test run before packaging |
 | `-SkipAssets`   | skip `npm run build` (reuse existing Vite build) |
+| `-SkipLauncherBuild` | reuse `target/release/infoshop-launcher.exe` instead of rebuilding it |
 | `-SkipSeed`     | bake the database without demo data       |
 | `-SkipZip`      | stage the bundle without creating the zip |
 | `-AppSource <p>`| use a different Laravel source tree       |
+| `-OutputDir <p>`| write the bundle to another folder        |
+
+The packager builds the Rust launcher from current source by default, runs the
+Laravel tests and Vite build, writes `version.json` (app version, launcher
+version, sync protocol version, git commit and build time) and verifies the
+bundle manifest, built assets, launcher hash and version metadata before
+finishing.
 
 Testing the launcher against a staged bundle:
 

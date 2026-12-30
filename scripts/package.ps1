@@ -3,21 +3,27 @@
     Builds the InfoShop POS portable bundle (and the cPanel-ready release).
 
 .DESCRIPTION
-    1. Ensures the portable PHP + MariaDB runtimes are staged.
-    2. Builds the Laravel frontend assets (Vite).
-    3. Copies the publishable application into dist/stage/app.
-    4. Creates a MariaDB data directory, migrates + seeds it.
-    5. Assembles dist/infoshop-pos/ and zips it.
-    6. Exports dist/infoshop-release/ (the same app, ready for cPanel).
+    1. Checks no launcher is running and ensures the portable PHP + MariaDB runtimes are staged.
+    2. Runs the Laravel test suite.
+    3. Builds the Laravel frontend assets (Vite).
+    4. Builds the Rust launcher from current source.
+    5. Copies the publishable application into dist/stage/app.
+    6. Creates a MariaDB data directory, migrates + seeds it.
+    7. Assembles dist/infoshop-pos/, verifies the build manifest/assets/launcher hashes.
+    8. Writes version metadata and optionally zips the bundle.
+    9. Exports dist/infoshop-release/ (the same app, ready for cPanel).
 
 .EXAMPLE
-    pwsh -File scripts/package.ps1
+    pwsh -File scripts/package.ps1 -SkipZip
 #>
 [CmdletBinding()]
 param(
     [string]$AppSource = '',
     [string]$OutputDir = '',
+    [string]$Version = '',
+    [switch]$SkipTests,
     [switch]$SkipAssets,
+    [switch]$SkipLauncherBuild,
     [switch]$SkipSeed,
     [switch]$SkipZip
 )
@@ -54,11 +60,96 @@ function Invoke-Tool([scriptblock]$tool) {
     $ErrorActionPreference = 'Continue'
     try {
         $output = & $tool 2>&1
-        $output | ForEach-Object { Write-Host $_ }
-        return $output
+        $textOutput = $output | ForEach-Object { $_.ToString() }
+        $textOutput | ForEach-Object { Write-Host $_ }
+        return $textOutput
     } finally {
         $ErrorActionPreference = $previous
     }
+}
+
+function Assert-BundleIntegrity([string]$bundleRoot, [string]$expectedExe, [string]$sourceApp, $buildInfo) {
+    $appRoot = Join-Path $bundleRoot 'app'
+
+    foreach ($required in @(
+        'artisan',
+        'vendor\autoload.php',
+        'public\index.php',
+        'public\build\manifest.json',
+        'router.php',
+        'version.json'
+    )) {
+        $path = Join-Path $appRoot $required
+        if (-not (Test-Path $path)) {
+            throw "bundle is missing required file: app\$required"
+        }
+    }
+
+    foreach ($forbidden in @(
+        'node_modules',
+        'tests',
+        'public\hot',
+        'database\database.sqlite',
+        'public\storage'
+    )) {
+        $path = Join-Path $appRoot $forbidden
+        if (Test-Path $path) {
+            throw "bundle contains development/runtime path that must not ship: app\$forbidden"
+        }
+    }
+
+    $sourceManifest = Join-Path $sourceApp 'public\build\manifest.json'
+    $bundleManifest = Join-Path $appRoot 'public\build\manifest.json'
+
+    if (-not (Test-Path $sourceManifest)) {
+        throw "source build manifest is missing: $sourceManifest (run npm run build)"
+    }
+
+    if ((Get-FileHash $sourceManifest).Hash -ne (Get-FileHash $bundleManifest).Hash) {
+        throw 'the built frontend manifest in the bundle does not match the source build'
+    }
+
+    $manifest = Get-Content $bundleManifest -Raw | ConvertFrom-Json
+    $buildDir = Join-Path $appRoot 'public\build'
+
+    foreach ($property in $manifest.PSObject.Properties) {
+        $entry = $property.Value
+        if ($null -eq $entry) { continue }
+
+        $files = @()
+        if ($entry.file) { $files += [string]$entry.file }
+        foreach ($item in @($entry.css)) { if ($item) { $files += [string]$item } }
+        foreach ($item in @($entry.assets)) { if ($item) { $files += [string]$item } }
+
+        foreach ($relative in $files) {
+            $asset = Join-Path $buildDir $relative
+            if (-not (Test-Path $asset)) {
+                throw "built frontend asset referenced by the manifest is missing: public/build/$relative"
+            }
+        }
+    }
+
+    $exeInBundle = Join-Path $bundleRoot 'infoshop-pos.exe'
+    if (-not (Test-Path $exeInBundle)) {
+        throw 'bundle is missing infoshop-pos.exe'
+    }
+
+    if ((Get-FileHash $exeInBundle).Hash -ne (Get-FileHash $expectedExe).Hash) {
+        throw 'the launcher binary in the bundle does not match target\release\infoshop-launcher.exe'
+    }
+
+    $bundleVersion = Get-Content (Join-Path $appRoot 'version.json') -Raw | ConvertFrom-Json
+    if ($bundleVersion.app_version -ne $buildInfo.app_version) {
+        throw 'bundle app version metadata does not match the build version'
+    }
+    if ($bundleVersion.sync_protocol -ne $buildInfo.sync_protocol) {
+        throw 'bundle sync protocol metadata does not match the build version'
+    }
+    if (-not (Test-Path (Join-Path $bundleRoot 'version.json'))) {
+        throw 'bundle root is missing version.json'
+    }
+
+    Say 'bundle integrity verified (manifest, assets, launcher hash, version metadata)'
 }
 
 # A running launcher keeps data\ and the logs locked; the bundle would be
@@ -80,6 +171,54 @@ $mysqlCli = Join-Path $mariaDir 'bin\mysql.exe'
 $mysqlAdm = Join-Path $mariaDir 'bin\mysqladmin.exe'
 $dumpExe = Join-Path $mariaDir 'bin\mysqldump.exe'
 $installDb= Join-Path $mariaDir 'bin\mariadb-install-db.exe'
+
+# ---------------------------------------------------------------- version
+$appVersion = $Version
+if (-not $appVersion) {
+    $versionFile = Join-Path $AppSource 'config\version.php'
+    $match = Select-String -Path $versionFile -Pattern "'version'\s*=>\s*'([^']+)'" | Select-Object -First 1
+    if (-not $match) { throw 'could not read app version from config/version.php' }
+    $appVersion = $match.Matches[0].Groups[1].Value
+}
+
+$syncProtocol = '1.0.0'
+$versionFile = Join-Path $AppSource 'config\version.php'
+$syncMatch = Select-String -Path $versionFile -Pattern "'sync_protocol'\s*=>\s*'([^']+)'" | Select-Object -First 1
+if ($syncMatch) { $syncProtocol = $syncMatch.Matches[0].Groups[1].Value }
+
+$launcherVersion = '0.0.0'
+$cargoToml = Join-Path $root 'Cargo.toml'
+$cargoVersionMatch = Get-Content $cargoToml | Select-String -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+if ($cargoVersionMatch) { $launcherVersion = $cargoVersionMatch.Matches[0].Groups[1].Value }
+
+$gitCommit = 'unknown'
+try {
+    $gitOutput = & git -C $repoRoot rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $gitOutput) {
+        $gitCommit = ($gitOutput | Select-Object -First 1).Trim()
+    }
+} catch { }
+
+$builtAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+$buildInfo = [ordered]@{
+    app_version      = $appVersion
+    launcher_version = $launcherVersion
+    sync_protocol    = $syncProtocol
+    git_commit       = $gitCommit
+    built_at         = $builtAt
+}
+
+Say ("building InfoShop {0}, launcher {1}, sync protocol {2}" -f $appVersion, $launcherVersion, $syncProtocol)
+
+# ---------------------------------------------------------------- tests
+if (-not $SkipTests) {
+    Say 'running Laravel tests...'
+    Push-Location $AppSource
+    try {
+        Invoke-Tool { & $phpExe artisan test }
+        if ($LASTEXITCODE -ne 0) { throw 'Laravel tests failed' }
+    } finally { Pop-Location }
+}
 
 # ---------------------------------------------------------------- frontend
 if (-not $SkipAssets) {
@@ -108,8 +247,14 @@ $robocopyArgs = @($AppSource, $appStage, '/E', '/XJ', '/NFL', '/NDL', '/NJH', '/
 foreach ($e in $exclude) { $robocopyArgs += (Join-Path $AppSource $e) }
 $robocopyArgs += @('/XF', '*.log', '.env', '*.sqlite')
 
-& robocopy @robocopyArgs | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed with code $LASTEXITCODE" }
+$robocopyExit = 1
+for ($attempt = 1; $attempt -le 2; $attempt++) {
+    & robocopy @robocopyArgs | Out-Null
+    $robocopyExit = $LASTEXITCODE
+    if ($robocopyExit -lt 8) { break }
+    Start-Sleep -Milliseconds 500
+}
+if ($robocopyExit -ge 8) { throw "robocopy failed with code $robocopyExit" }
 
 # Fresh writable directories.
 foreach ($d in @('storage\logs', 'storage\framework\cache\data', 'storage\framework\sessions',
@@ -128,6 +273,9 @@ if (Test-Path $staleStorage) { Remove-Item -Recurse -Force $staleStorage }
 
 # Router for the PHP built-in server.
 Copy-Item (Join-Path $PSScriptRoot 'router.php') (Join-Path $appStage 'router.php') -Force
+
+# Build metadata travels with the application and the bundle.
+$buildInfo | ConvertTo-Json | Set-Content -Path (Join-Path $appStage 'version.json') -Encoding UTF8
 
 # ---------------------------------------------------------------- databases
 $datadir = Join-Path $stage 'data\mysql'
@@ -252,16 +400,36 @@ Get-ChildItem (Join-Path $bundle 'data\logs') -File -ErrorAction SilentlyContinu
 Set-Content -Path (Join-Path $bundle 'launcher.env') `
     -Value ($envTemplate -replace '__APP_KEY__', $appKey) -Encoding UTF8
 
-# Launcher binary: one executable that opens the app in its own window
-# (--browser switches back to the classic browser launch).
+# Launcher binary: always build it from current source unless explicitly
+# skipped. Reusing an old target\release exe was how the bundle drifted from
+# the source in the past.
 $exe = Join-Path $root 'target\release\infoshop-launcher.exe'
-if (-not (Test-Path $exe)) {
+if (-not $SkipLauncherBuild) {
     Say 'building launcher binary (cargo build --release)...'
     $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
-    & $cargo build --release --manifest-path (Join-Path $root 'Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    if (-not (Test-Path $cargo)) {
+        $cargoCommand = Get-Command cargo -ErrorAction SilentlyContinue
+        if ($cargoCommand) { $cargo = $cargoCommand.Source }
+    }
+    if (-not (Test-Path $cargo)) {
+        throw 'cargo was not found - install Rust or use -SkipLauncherBuild with an existing release binary'
+    }
+
+    Push-Location $root
+    try {
+        Invoke-Tool { & $cargo build --release }
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    } finally { Pop-Location }
 }
+
+if (-not (Test-Path $exe)) {
+    throw 'target\release\infoshop-launcher.exe is missing; run without -SkipLauncherBuild'
+}
+
 Copy-Item $exe (Join-Path $bundle 'infoshop-pos.exe') -Force
+Copy-Item (Join-Path $appStage 'version.json') (Join-Path $bundle 'version.json') -Force
+
+Assert-BundleIntegrity -bundleRoot $bundle -expectedExe $exe -sourceApp $AppSource -buildInfo $buildInfo
 
 # ---------------------------------------------------------------- release
 Say 'exporting cPanel release...'
@@ -270,6 +438,7 @@ New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 Copy-Item $appStage (Join-Path $releaseDir 'app') -Recurse -Force
 Copy-Item (Join-Path $stage 'infoshop.sql') (Join-Path $releaseDir 'infoshop.sql') -Force
 Copy-Item (Join-Path $root 'launcher.env') (Join-Path $releaseDir '.env.example') -Force
+Copy-Item (Join-Path $appStage 'version.json') (Join-Path $releaseDir 'version.json') -Force
 
 # ---------------------------------------------------------------- zip
 if (-not $SkipZip) {
@@ -281,5 +450,6 @@ if (-not $SkipZip) {
 }
 
 Say 'done'
+Say ("version: app {0}, launcher {1}, sync protocol {2}" -f $appVersion, $launcherVersion, $syncProtocol)
 Say ("bundle: {0}" -f $bundle)
 Say ("release: {0}" -f $releaseDir)

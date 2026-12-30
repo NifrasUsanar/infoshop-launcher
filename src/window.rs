@@ -180,7 +180,12 @@ pub fn run(root: Option<PathBuf>, open_setup: bool, presentation: Mode) -> Resul
         // the tray keeps the launcher alive until "Quit" is picked.
         RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() {
+                // The tray keeps the launcher alive until "Quit" is picked.
                 api.prevent_exit();
+            } else {
+                // Windows is shutting down or the app is exiting for good:
+                // stop the servers safely before the process disappears.
+                stop_servers(app);
             }
         }
         RunEvent::Exit => stop_servers(app),
@@ -491,7 +496,10 @@ fn current_url(app: &AppHandle) -> Option<String> {
 
 fn stop_servers(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
-        // The heartbeats stop before the database goes away.
+        util::log("stopping InfoShop safely");
+
+        // The heartbeats stop before the database goes away, so no new sync
+        // or backup starts while the servers are closing.
         if let Ok(mut guard) = state.sync.lock() {
             if let Some(mut sync) = guard.take() {
                 util::log("stopping the sync heartbeat");
@@ -508,10 +516,11 @@ fn stop_servers(app: &AppHandle) {
 
         if let Ok(mut guard) = state.servers.lock() {
             if let Some(mut servers) = guard.take() {
-                util::log("stopping servers");
                 servers.stop();
             }
         }
+
+        util::log("InfoShop stopped safely");
     }
 }
 

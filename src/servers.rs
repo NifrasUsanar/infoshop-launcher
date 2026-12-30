@@ -6,9 +6,10 @@ use crate::util::{self, log};
 use std::fs::OpenOptions;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RUNNING_MARKER: &str = "running.marker";
 
 pub struct Servers {
     layout: Layout,
@@ -16,6 +17,7 @@ pub struct Servers {
     http_port: u16,
     mysql: Option<Child>,
     php: Option<Child>,
+    stopped: bool,
 }
 
 /// Stops a MariaDB that an earlier run left behind.
@@ -153,12 +155,20 @@ impl Servers {
         bind_address: &str,
         pos: &PosConfig,
     ) -> Result<Self, String> {
+        let marker = layout.data_dir.join(RUNNING_MARKER);
+
+        if marker.exists() {
+            log("the previous InfoShop shutdown was not clean - checking for a leftover MariaDB");
+            let _ = std::fs::remove_file(&marker);
+        }
+
         let mut servers = Servers {
             layout: layout.clone(),
             db_port,
             http_port,
             mysql: None,
             php: None,
+            stopped: false,
         };
 
         // Only a MariaDB installation needs the database server. A SQLite
@@ -171,6 +181,9 @@ impl Servers {
         }
 
         servers.start_php(bind_address, pos)?;
+
+        let _ = std::fs::create_dir_all(&layout.data_dir);
+        let _ = std::fs::write(&marker, b"1");
         Ok(servers)
     }
 
@@ -276,46 +289,100 @@ impl Servers {
     }
 
     pub fn stop(&mut self) {
-        // Ask MariaDB to shut down cleanly first; fall back to killing it.
-        if self.mysql.is_some() && self.db_ok() {
-            let admin = self.layout.mariadb_bin.join("mysqladmin.exe");
-            let status = Command::new(admin)
-                .args([
-                    "--skip-ssl",
-                    "-h",
-                    "127.0.0.1",
-                    "-P",
-                    &self.db_port.to_string(),
-                    "-u",
-                    "root",
-                    &format!("-p{DB_ROOT_PASS}"),
-                    "shutdown",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-
-            log(&format!("mysqladmin shutdown -> {status:?}"));
+        if self.stopped {
+            return;
         }
 
-        if let Some(mut child) = self.mysql.take() {
-            // Give it a few seconds to exit, then force kill.
-            for _ in 0..40 {
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.stopped = true;
+        let marker = self.layout.data_dir.join(RUNNING_MARKER);
 
+        // 1. Stop PHP first. It is the process that writes to the database.
+        // Give an in-flight request a moment to finish, then stop it and wait
+        // until it has exited before touching MariaDB.
         if let Some(mut child) = self.php.take() {
+            log("stopping PHP (letting active requests finish)");
+            std::thread::sleep(Duration::from_millis(400));
             let _ = child.kill();
-            let _ = child.wait();
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
             log("PHP stopped");
+        }
+
+        // 2. Ask MariaDB to shut down cleanly, then wait for it to flush and
+        // exit. Only force it when it does not stop in time.
+        let mut clean = true;
+
+        if self.mysql.is_some() {
+            if self.db_ok() {
+                let admin = self.layout.mariadb_bin.join("mysqladmin.exe");
+                let status = Command::new(admin)
+                    .args([
+                        "--skip-ssl",
+                        "-h",
+                        "127.0.0.1",
+                        "-P",
+                        &self.db_port.to_string(),
+                        "-u",
+                        "root",
+                        &format!("-p{DB_ROOT_PASS}"),
+                        "shutdown",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+
+                log(&format!("mysqladmin shutdown -> {status:?}"));
+            } else {
+                log("MariaDB is not accepting connections; waiting for its process");
+            }
+
+            if let Some(mut child) = self.mysql.take() {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut exited = false;
+
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            exited = true;
+                            break;
+                        }
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                        _ => break,
+                    }
+                }
+
+                if exited {
+                    log("MariaDB stopped cleanly");
+                } else {
+                    clean = false;
+                    log("MariaDB did not stop in time - forcing it to close");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        if clean {
+            let _ = std::fs::remove_file(&marker);
+        } else {
+            log("the shutdown was not clean; the next start will check for a leftover MariaDB");
         }
     }
 }
