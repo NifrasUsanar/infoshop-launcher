@@ -81,7 +81,7 @@ impl Layout {
     }
 
     fn bundle(root: PathBuf) -> Self {
-        let root = root.canonicalize().unwrap_or(root);
+        let root = strip_verbatim_prefix(root.canonicalize().unwrap_or(root));
         Self {
             php_exe: root.join("php").join("php.exe"),
             mariadb_bin: root.join("mariadb").join("bin"),
@@ -177,5 +177,50 @@ impl Layout {
             ));
         }
         Ok(())
+    }
+}
+
+/// Windows canonicalize() returns an extended-length path (`\\?\C:\...`).
+///
+/// PHP's file checks do not accept that prefix, so the generated SQLite path
+/// looks missing to Laravel even after the launcher created the file. Keep a
+/// normal absolute path instead; UNC paths keep their `\\server\share` form.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_verbatim_prefix;
+    use std::path::PathBuf;
+
+    #[test]
+    fn verbatim_windows_prefix_is_removed() {
+        let path = PathBuf::from(r"\\?\C:\shop\data\infoshop.sqlite");
+
+        assert_eq!(
+            strip_verbatim_prefix(path),
+            PathBuf::from(r"C:\shop\data\infoshop.sqlite")
+        );
+    }
+
+    #[test]
+    fn unc_verbatim_prefix_becomes_a_normal_unc_path() {
+        let path = PathBuf::from(r"\\?\UNC\server\share\data\infoshop.sqlite");
+
+        assert_eq!(
+            strip_verbatim_prefix(path),
+            PathBuf::from(r"\\server\share\data\infoshop.sqlite")
+        );
     }
 }

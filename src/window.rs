@@ -14,6 +14,7 @@ use crate::pos::{self, PosConfig, PosMode};
 use crate::registration::{self, Claim};
 use crate::servers::Servers;
 use crate::setupcode;
+use crate::update;
 use crate::util::{self, wide};
 use crate::{boot, bootstrap, Mode};
 use serde::Serialize;
@@ -68,6 +69,10 @@ pub struct SetupState {
     pub verify_tls: bool,
     /// Is a counter able to talk to its master?
     pub ready: bool,
+    /// The Laravel app version installed in the bundle.
+    pub app_version: String,
+    /// The launcher binary version.
+    pub launcher_version: String,
 }
 
 /// The counter setup window, as the overview header shows it.
@@ -141,7 +146,9 @@ pub fn run(root: Option<PathBuf>, open_setup: bool, presentation: Mode) -> Resul
             sync_now,
             fresh_resync,
             reset_installation,
-            open_counter_setup
+            open_counter_setup,
+            check_launcher_update,
+            install_launcher_update
         ])
         .setup(move |app| {
             build_tray(app.handle())?;
@@ -630,7 +637,15 @@ fn state_of(config: &PosConfig, serving: u16, mariadb_available: bool) -> SetupS
         port: serving,
         verify_tls: config.verify_tls,
         ready: config.is_ready(),
+        app_version: String::new(),
+        launcher_version: update::installed_launcher_version(),
     }
+}
+
+fn with_versions(mut state: SetupState, layout: &Layout) -> SetupState {
+    state.app_version = update::installed_app_version(layout);
+    state.launcher_version = update::installed_launcher_version();
+    state
 }
 
 /// Saves the database of a fresh installation during its first setup.
@@ -659,7 +674,7 @@ fn save_storage(app: AppHandle, storage: String) -> Result<SetupState, String> {
 
     let port = serving_port(&app).unwrap_or(config.http_port.unwrap_or(pos::MASTER_HTTP_PORT));
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Does PHP's own list of timezones know this name?
@@ -726,7 +741,7 @@ fn save_timezone(app: AppHandle, timezone: String) -> Result<SetupState, String>
 
     crate::envfile::sync_env(&app_layout, &config, port)?;
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// The setup window asks this when it opens.
@@ -736,7 +751,7 @@ fn setup_state(app: AppHandle) -> Result<SetupState, String> {
     let (_, config) = config_of(&app)?;
     let port = serving_port(&app).unwrap_or(config.http_port.unwrap_or(pos::MASTER_HTTP_PORT));
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Makes this installation the master and saves it.
@@ -755,7 +770,7 @@ fn finish_master(app: AppHandle) -> Result<SetupState, String> {
     util::log("the setup: this installation is the master");
     refresh_tray(&app);
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Changes the role of this computer.
@@ -812,7 +827,7 @@ fn switch_role(app: AppHandle, mode: String, confirm: Option<bool>) -> Result<Se
     util::log(&format!("this installation is now a {}", mode.as_str()));
     refresh_tray(&app);
 
-    Ok(state_of(&config, serving, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, serving, app_layout.mariadb_available()), &app_layout))
 }
 
 /// The current state of this counter.
@@ -896,7 +911,7 @@ async fn apply_setup_code(
     ));
     refresh_tray(&app);
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Points this counter at another address of its master.
@@ -931,7 +946,7 @@ async fn save_connection(
     ));
     refresh_tray(&app);
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Registers this counter with a master.
@@ -1011,7 +1026,7 @@ async fn register_counter(
         util::log("fresh counter: its demo books will be cleared on the next start");
     }
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Forgets the master: this installation becomes a master again.
@@ -1031,7 +1046,7 @@ fn forget_master(app: AppHandle) -> Result<SetupState, String> {
     util::log("the master was forgotten - this installation is a master again");
     refresh_tray(&app);
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Starts the launcher again, so a new configuration takes effect.
@@ -1058,6 +1073,47 @@ fn restart_app(app: AppHandle) -> Result<(), String> {
 fn open_counter_setup(app: AppHandle) -> Result<(), String> {
     open_setup_window(&app);
     Ok(())
+}
+
+/// Checks the GitHub release manifest for a newer launcher bundle.
+#[tauri::command]
+async fn check_launcher_update(app: AppHandle) -> Result<update::LauncherUpdateInfo, String> {
+    let app_layout = layout(&app)?;
+
+    tauri::async_runtime::spawn_blocking(move || update::check_launcher_update(&app_layout))
+        .await
+        .map_err(|e| format!("The update check failed: {e}"))?
+}
+
+/// Downloads the launcher bundle, stages the update and restarts InfoShop.
+///
+/// The file swap is done by a small helper script after this process exits,
+/// because a running `infoshop-pos.exe` cannot overwrite itself on Windows.
+#[tauri::command]
+async fn install_launcher_update(app: AppHandle) -> Result<String, String> {
+    let app_layout = layout(&app)?;
+
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        update::prepare_launcher_update(&app_layout)
+    })
+    .await
+    .map_err(|e| format!("The update failed: {e}"))??;
+
+    update::spawn_helper(&prepared)?;
+
+    util::log(&format!(
+        "launcher update {} prepared (app files updated: {}); restarting",
+        prepared.version, prepared.app_updated
+    ));
+
+    stop_servers(&app);
+    crate::release_single_instance();
+    app.exit(0);
+
+    Ok(format!(
+        "Launcher {} is being installed. InfoShop will restart automatically.",
+        prepared.version
+    ))
 }
 
 /// Asks the master whether a counter can talk to it.
@@ -1221,7 +1277,7 @@ fn reset_installation(
 
     let port = serving_port(&app).unwrap_or(pos::MASTER_HTTP_PORT);
 
-    Ok(state_of(&config, port, app_layout.mariadb_available()))
+    Ok(with_versions(state_of(&config, port, app_layout.mariadb_available()), &app_layout))
 }
 
 /// Shows a blocking error box and closes the application.

@@ -6,6 +6,9 @@
 //! and supports HTTPS through the system's own certificate store.
 
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::util;
@@ -15,7 +18,8 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSetOption, WinHttpSetTimeouts, SECURITY_FLAG_IGNORE_CERT_CN_INVALID,
     SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE,
     SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 
 /// Should an HTTPS master with a certificate this machine does not trust (a
@@ -58,36 +62,61 @@ pub fn get_json_with_headers(url: &str, headers: &[(&str, &str)]) -> Result<Resp
     request("GET", url, None, headers)
 }
 
+struct RawResponse {
+    status: u16,
+    body: String,
+    location: Option<String>,
+}
+
 fn request(
     method: &str,
     url: &str,
     body: Option<&str>,
     headers: &[(&str, &str)],
 ) -> Result<Response, String> {
-    let target = Url::parse(url)?;
+    let mut target = Url::parse(url)?;
 
-    unsafe {
-        let session = WinHttpOpen(
-            util::wide("InfoShop POS").as_ptr(),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
+    // GitHub release downloads redirect to a signed storage URL. WinHTTP's
+    // default redirect policy varies with the installed Windows version, so
+    // redirects are followed explicitly here.
+    for _ in 0..6 {
+        let raw = unsafe {
+            let session = WinHttpOpen(
+                util::wide("InfoShop POS").as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
 
-        if session.is_null() {
-            return Err("cannot open an HTTP session".into());
+            if session.is_null() {
+                return Err("cannot open an HTTP session".into());
+            }
+
+            // Give up rather than hang the setup window on an unreachable master.
+            WinHttpSetTimeouts(session, 10_000, 10_000, 20_000, 20_000);
+
+            let result = perform(session, method, &target, body, headers);
+
+            WinHttpCloseHandle(session);
+
+            result?
+        };
+
+        if matches!(raw.status, 301 | 302 | 303 | 307 | 308) && method.eq_ignore_ascii_case("GET") {
+            if let Some(location) = raw.location {
+                target = target.resolve(&location)?;
+                continue;
+            }
         }
 
-        // Give up rather than hang the setup window on an unreachable master.
-        WinHttpSetTimeouts(session, 10_000, 10_000, 20_000, 20_000);
-
-        let result = perform(session, method, &target, body, headers);
-
-        WinHttpCloseHandle(session);
-
-        result
+        return Ok(Response {
+            status: raw.status,
+            body: raw.body,
+        });
     }
+
+    Err(format!("too many redirects while calling {url}"))
 }
 
 unsafe fn perform(
@@ -96,7 +125,7 @@ unsafe fn perform(
     target: &Url,
     body: Option<&str>,
     extra_headers: &[(&str, &str)],
-) -> Result<Response, String> {
+) -> Result<RawResponse, String> {
     let connection = WinHttpConnect(session, util::wide(&target.host).as_ptr(), target.port, 0);
 
     if connection.is_null() {
@@ -168,12 +197,234 @@ unsafe fn perform(
     }
 
     let status = query_status(request);
-    let body = read_body(request);
+    let location = if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        query_location(request)
+    } else {
+        None
+    };
+    let body = if location.is_some() {
+        String::new()
+    } else {
+        read_body(request)
+    };
 
     WinHttpCloseHandle(request);
     WinHttpCloseHandle(connection);
 
-    Ok(Response { status, body })
+    Ok(RawResponse {
+        status,
+        body,
+        location,
+    })
+}
+
+/// Downloads a binary file (a release package) to `destination`.
+///
+/// The size is capped while streaming so a redirect or a wrong URL cannot
+/// fill the disk. Returns the number of bytes written.
+pub fn download_file(url: &str, destination: &Path, max_bytes: u64) -> Result<u64, String> {
+    let mut target = Url::parse(url)?;
+
+    for _ in 0..6 {
+        let raw = unsafe {
+            let session = WinHttpOpen(
+                util::wide("InfoShop POS").as_ptr(),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+
+            if session.is_null() {
+                return Err("cannot open an HTTP session".into());
+            }
+
+            // Release packages can be tens of megabytes; allow a slow link.
+            WinHttpSetTimeouts(session, 15_000, 15_000, 30_000, 120_000);
+
+            let result = download_once(session, &target, destination, max_bytes);
+
+            WinHttpCloseHandle(session);
+
+            result?
+        };
+
+        if matches!(raw.status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(location) = raw.location {
+                target = target.resolve(&location)?;
+                continue;
+            }
+        }
+
+        if raw.status != 200 {
+            return Err(format!("GitHub answered with status {} while downloading", raw.status));
+        }
+
+        return Ok(raw.bytes);
+    }
+
+    Err(format!("too many redirects while downloading {url}"))
+}
+
+struct DownloadResponse {
+    status: u16,
+    location: Option<String>,
+    bytes: u64,
+}
+
+unsafe fn download_once(
+    session: *mut c_void,
+    target: &Url,
+    destination: &Path,
+    max_bytes: u64,
+) -> Result<DownloadResponse, String> {
+    let connection = WinHttpConnect(session, util::wide(&target.host).as_ptr(), target.port, 0);
+
+    if connection.is_null() {
+        return Err(format!("cannot reach {}", target.host));
+    }
+
+    let mut flags = 0;
+    if target.secure {
+        flags |= WINHTTP_FLAG_SECURE;
+    }
+
+    let request = WinHttpOpenRequest(
+        connection,
+        util::wide("GET").as_ptr(),
+        util::wide(&target.path).as_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        std::ptr::null(),
+        flags,
+    );
+
+    if request.is_null() {
+        WinHttpCloseHandle(connection);
+        return Err(format!("cannot open a request to {}", target.host));
+    }
+
+    let result = (|| -> Result<DownloadResponse, String> {
+        let headers = util::wide(
+            "Accept: application/octet-stream\r\nUser-Agent: InfoShop POS\r\n\r\n",
+        );
+
+        if WinHttpSendRequest(
+            request,
+            headers.as_ptr(),
+            u32::MAX,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        ) == 0
+        {
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            return Err(format!("cannot send the download request (error {error})"));
+        }
+
+        if WinHttpReceiveResponse(request, std::ptr::null_mut()) == 0 {
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            return Err(format!("no answer while downloading (error {error})"));
+        }
+
+        let status = query_status(request);
+
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(DownloadResponse {
+                status,
+                location: query_location(request),
+                bytes: 0,
+            });
+        }
+
+        if status != 200 {
+            return Ok(DownloadResponse {
+                status,
+                location: None,
+                bytes: 0,
+            });
+        }
+
+        let mut file = File::create(destination)
+            .map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
+
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut total: u64 = 0;
+
+        loop {
+            let mut available: u32 = 0;
+
+            if WinHttpQueryDataAvailable(request, &mut available) == 0 || available == 0 {
+                break;
+            }
+
+            let mut read: u32 = 0;
+            let want = available.min(buffer.len() as u32);
+
+            if WinHttpReadData(
+                request,
+                buffer.as_mut_ptr() as *mut c_void,
+                want,
+                &mut read,
+            ) == 0
+                || read == 0
+            {
+                break;
+            }
+
+            total += read as u64;
+            if total > max_bytes {
+                return Err("the download is larger than the allowed limit".into());
+            }
+
+            file.write_all(&buffer[..read as usize])
+                .map_err(|e| format!("cannot write {}: {e}", destination.display()))?;
+        }
+
+        file.flush()
+            .map_err(|e| format!("cannot write {}: {e}", destination.display()))?;
+
+        Ok(DownloadResponse {
+            status,
+            location: None,
+            bytes: total,
+        })
+    })();
+
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connection);
+
+    result
+}
+
+/// The Location header of a redirect.
+unsafe fn query_location(request: *mut c_void) -> Option<String> {
+    let mut buffer = [0u16; 2048];
+    let mut size = (buffer.len() * 2) as u32;
+
+    let ok = WinHttpQueryHeaders(
+        request,
+        WINHTTP_QUERY_LOCATION,
+        std::ptr::null(),
+        buffer.as_mut_ptr() as *mut c_void,
+        &mut size,
+        std::ptr::null_mut(),
+    );
+
+    if ok == 0 || size == 0 {
+        return None;
+    }
+
+    let len = ((size as usize) / 2).min(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..len]);
+    let text = text.trim_matches('\0').trim();
+
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
 }
 
 /// The HTTP status code of the answer.
@@ -250,6 +501,41 @@ struct Url {
 }
 
 impl Url {
+    /// Resolves a redirect target against this URL.
+    fn resolve(&self, location: &str) -> Result<Url, String> {
+        let location = location.trim();
+
+        if location.starts_with("http://") || location.starts_with("https://") {
+            return Url::parse(location);
+        }
+
+        if let Some(rest) = location.strip_prefix("//") {
+            let scheme = if self.secure { "https:" } else { "http:" };
+            return Url::parse(&format!("{scheme}//{rest}"));
+        }
+
+        if location.starts_with('/') {
+            return Ok(Url {
+                host: self.host.clone(),
+                port: self.port,
+                path: location.to_string(),
+                secure: self.secure,
+            });
+        }
+
+        let base = match self.path.rfind('/') {
+            Some(index) => &self.path[..=index],
+            None => "/",
+        };
+
+        Ok(Url {
+            host: self.host.clone(),
+            port: self.port,
+            path: format!("{base}{location}"),
+            secure: self.secure,
+        })
+    }
+
     fn parse(url: &str) -> Result<Url, String> {
         let url = url.trim();
 

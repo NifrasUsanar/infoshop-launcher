@@ -316,6 +316,16 @@
         <button class="ghost small" id="save-timezone">Save timezone</button>
       </div>
     </div>
+    <div class="panel">
+      <h2>Updates</h2>
+      <div class="summary-lines" id="update-summary"></div>
+      <div class="status" id="update-status"></div>
+      <div class="row">
+        <button class="ghost small" id="check-update">Check for updates</button>
+        <button class="small hidden" id="install-update">Update launcher</button>
+        <div class="grow"></div>
+      </div>
+    </div>
     <div class="status" id="overview-status"></div>
     <div class="foot">
       <button class="ghost small" id="sync-now">Sync now</button>
@@ -399,7 +409,9 @@
     mariadb_available: true,
     port: 8080,
     verify_tls: true,
-    ready: false
+    ready: false,
+    app_version: '',
+    launcher_version: ''
   };
   let status = {
     mode: 'master', master_url: '', client_id: '', token: '', register_no: null,
@@ -413,6 +425,7 @@
   let counters = [];
   let counterLabels = {};
   let confirmAction = null;
+  let launcherUpdate = null;
 
   const NEW_COUNTER = '__new__';
 
@@ -928,10 +941,28 @@
     '</div>';
   }
 
+  function drawVersions() {
+    $('update-summary').innerHTML =
+      '<div class="summary-line">' +
+        '<span class="label">InfoShop app</span>' +
+        '<span><b>' + esc(state.app_version || '-') + '</b></span>' +
+      '</div>' +
+      '<div class="summary-line">' +
+        '<span class="label">Launcher</span>' +
+        '<span><b>' + esc(state.launcher_version || '-') + '</b></span>' +
+      '</div>';
+  }
+
   function drawOverview() {
     const isMaster = state.mode !== 'client';
     $('overview-timezone').value = state.timezone || 'UTC';
     $('overview-status').className = 'status';
+    drawVersions();
+    launcherUpdate = null;
+    $('install-update').classList.add('hidden');
+    $('install-update').disabled = false;
+    $('check-update').disabled = false;
+    say('update-status', '', '');
 
     if (isMaster) {
       $('overview-title').textContent = 'Master';
@@ -996,6 +1027,74 @@
       }
     }
   }
+
+  $('check-update').addEventListener('click', async () => {
+    if (!invoke) return;
+
+    const button = $('check-update');
+    button.disabled = true;
+    $('install-update').classList.add('hidden');
+    launcherUpdate = null;
+    say('update-status', 'Checking GitHub...', 'busy');
+
+    try {
+      launcherUpdate = await invoke('check_launcher_update');
+
+      if (launcherUpdate.current_version) {
+        state.launcher_version = launcherUpdate.current_version;
+      }
+      if (launcherUpdate.app_version) {
+        state.app_version = launcherUpdate.app_version;
+      }
+      drawVersions();
+
+      if (!launcherUpdate.published) {
+        say('update-status', 'The latest GitHub release does not publish a launcher package.', '');
+      } else if (!launcherUpdate.update_available) {
+        say('update-status', 'The launcher is up to date (version ' + launcherUpdate.current_version + ').', 'ok');
+      } else if (launcherUpdate.can_install) {
+        const sizeText = launcherUpdate.size > 0
+          ? ' (' + (launcherUpdate.size / 1024 / 1024).toFixed(1) + ' MB)'
+          : '';
+        say('update-status', 'Launcher ' + launcherUpdate.latest_version + ' is available' + sizeText + '.', 'ok');
+        $('install-update').textContent = 'Update launcher to ' + launcherUpdate.latest_version;
+        $('install-update').classList.remove('hidden');
+      } else {
+        say('update-status', launcherUpdate.blocked_reason || 'This update cannot be installed automatically.', 'bad');
+      }
+    } catch (error) {
+      say('update-status', String(error), 'bad');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('install-update').addEventListener('click', () => {
+    if (!invoke || !launcherUpdate) return;
+
+    ask(
+      'Update launcher to ' + launcherUpdate.latest_version + '?',
+      'InfoShop downloads the full launcher package, verifies it and restarts. ' +
+      'Your data, sales, uploads and settings are kept.',
+      'Update and restart',
+      async () => {
+        const button = $('install-update');
+        const check = $('check-update');
+        button.disabled = true;
+        check.disabled = true;
+        say('update-status', 'Downloading launcher update...', 'busy');
+
+        try {
+          const message = await invoke('install_launcher_update');
+          say('update-status', message || 'Installing update...', 'ok');
+        } catch (error) {
+          say('update-status', String(error), 'bad');
+          button.disabled = false;
+          check.disabled = false;
+        }
+      }
+    );
+  });
 
   $('save-timezone').addEventListener('click', async () => {
     if (!invoke) return;

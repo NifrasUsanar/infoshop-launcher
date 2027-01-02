@@ -217,7 +217,7 @@ pub fn ensure_built_assets(layout: &Layout) {
     }
 }
 
-fn run_artisan(
+pub(crate) fn run_artisan(
     layout: &Layout,
     db_port: u16,
     http_port: u16,

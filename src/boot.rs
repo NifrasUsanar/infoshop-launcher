@@ -210,8 +210,21 @@ pub fn start(root: Option<std::path::PathBuf>) -> Result<Boot, String> {
 
     let servers = Servers::start(&layout, db_port, http_port, &bind_address, &pos)?;
 
-    if pos.db_storage == DbStorage::Mysql && (layout.dev_mode || fresh_mariadb) {
+    let pending_app_update = layout.data_dir.join("app-updated.pending").exists();
+
+    if pos.db_storage == DbStorage::Mysql
+        && (layout.dev_mode || fresh_mariadb || pending_app_update)
+    {
         bootstrap::ensure_database(&layout, db_port, http_port, &pos)?;
+    }
+
+    if pending_app_update {
+        // SQLite already ran the new migrations in ensure_sqlite_database()
+        // before the servers started; MariaDB ran them above. Clear any cached
+        // config/views/routes left by the previous app version either way.
+        bootstrap::run_artisan(&layout, db_port, http_port, &pos, &["optimize:clear"])?;
+        let _ = std::fs::remove_file(&layout.data_dir.join("app-updated.pending"));
+        util::log("applied pending app update: migrations and cache clear completed");
     }
 
     // A fresh counter carries the bundle's demo books. Clear them once,

@@ -26,6 +26,7 @@ mod registration;
 mod servers;
 mod setupcode;
 mod storage;
+mod update;
 mod util;
 mod window;
 

@@ -145,8 +145,19 @@ function Assert-BundleIntegrity([string]$bundleRoot, [string]$expectedExe, [stri
     if ($bundleVersion.sync_protocol -ne $buildInfo.sync_protocol) {
         throw 'bundle sync protocol metadata does not match the build version'
     }
-    if (-not (Test-Path (Join-Path $bundleRoot 'version.json'))) {
+    $rootManifestPath = Join-Path $bundleRoot 'version.json'
+    if (-not (Test-Path $rootManifestPath)) {
         throw 'bundle root is missing version.json'
+    }
+    $rootManifest = Get-Content $rootManifestPath -Raw | ConvertFrom-Json
+    if ($rootManifest.version -ne $buildInfo.app_version) {
+        throw 'bundle root manifest version does not match the build version'
+    }
+    if ($rootManifest.launcher.version -ne $buildInfo.launcher_version) {
+        throw 'bundle root manifest launcher version does not match the build version'
+    }
+    if ($rootManifest.sync_protocol -ne $buildInfo.sync_protocol) {
+        throw 'bundle root manifest sync protocol does not match the build version'
     }
 
     Say 'bundle integrity verified (manifest, assets, launcher hash, version metadata)'
@@ -255,6 +266,28 @@ for ($attempt = 1; $attempt -le 2; $attempt++) {
     Start-Sleep -Milliseconds 500
 }
 if ($robocopyExit -ge 8) { throw "robocopy failed with code $robocopyExit" }
+
+# Prune development and orphaned packages from the staged application. The
+# source checkout's vendor/ may contain dev tools and packages that are no
+# longer in composer.lock (for example a large unused nativephp/desktop
+# install with Electron binaries); none of that should ship to a client.
+Say 'pruning development dependencies from staged app...'
+$composerPhar = $null
+$composerCandidates = @(
+    'C:\composer\composer.phar',
+    (Join-Path $env:ProgramData 'ComposerSetup\bin\composer.phar'),
+    (Join-Path $env:APPDATA 'Composer\vendor\bin\composer.phar')
+)
+foreach ($candidate in $composerCandidates) {
+    if ($candidate -and (Test-Path $candidate)) { $composerPhar = $candidate; break }
+}
+if (-not $composerPhar) {
+    throw 'composer.phar was not found - install Composer before packaging'
+}
+# The bundled PHP intentionally has no sodium extension (not needed by the
+# launcher runtime); skip that platform check only while pruning at build time.
+Invoke-Tool { & $phpExe $composerPhar install --no-dev --optimize-autoloader --no-interaction --ignore-platform-req=ext-sodium --working-dir="$appStage" }
+if ($LASTEXITCODE -ne 0) { throw 'composer install --no-dev failed in the staged app' }
 
 # Fresh writable directories.
 foreach ($d in @('storage\logs', 'storage\framework\cache\data', 'storage\framework\sessions',
@@ -426,8 +459,43 @@ if (-not (Test-Path $exe)) {
     throw 'target\release\infoshop-launcher.exe is missing; run without -SkipLauncherBuild'
 }
 
+$tag = "v$appVersion"
+$releaseBase = "https://github.com/NifrasUsanar/InfoShop/releases/download/$tag"
+$rootManifest = [ordered]@{
+    version          = $appVersion
+    tag              = $tag
+    released_at      = $builtAt
+    min_php          = '8.2'
+    sync_protocol    = $syncProtocol
+    changelog        = ''
+    app_version      = $appVersion
+    launcher_version = $launcherVersion
+    git_commit       = $gitCommit
+    built_at         = $builtAt
+    app = [ordered]@{
+        version = $appVersion
+        url     = "$releaseBase/infoshop-app-$appVersion.zip"
+        sha256  = ''
+        size    = 0
+    }
+    launcher = [ordered]@{
+        version = $launcherVersion
+        url     = "$releaseBase/infoshop-pos-$launcherVersion.zip"
+        sha256  = ''
+        size    = 0
+    }
+}
+
+function Write-RootManifest([string]$bundlePath, [string]$releasePath) {
+    $json = $rootManifest | ConvertTo-Json -Depth 6
+    Set-Content -Path (Join-Path $bundlePath 'version.json') -Value $json -Encoding UTF8
+    if ($releasePath -and (Test-Path $releasePath)) {
+        Set-Content -Path (Join-Path $releasePath 'version.json') -Value $json -Encoding UTF8
+    }
+}
+
 Copy-Item $exe (Join-Path $bundle 'infoshop-pos.exe') -Force
-Copy-Item (Join-Path $appStage 'version.json') (Join-Path $bundle 'version.json') -Force
+Write-RootManifest -bundlePath $bundle -releasePath ''
 
 Assert-BundleIntegrity -bundleRoot $bundle -expectedExe $exe -sourceApp $AppSource -buildInfo $buildInfo
 
@@ -438,15 +506,24 @@ New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 Copy-Item $appStage (Join-Path $releaseDir 'app') -Recurse -Force
 Copy-Item (Join-Path $stage 'infoshop.sql') (Join-Path $releaseDir 'infoshop.sql') -Force
 Copy-Item (Join-Path $root 'launcher.env') (Join-Path $releaseDir '.env.example') -Force
-Copy-Item (Join-Path $appStage 'version.json') (Join-Path $releaseDir 'version.json') -Force
+Write-RootManifest -bundlePath $bundle -releasePath $releaseDir
 
 # ---------------------------------------------------------------- zip
 if (-not $SkipZip) {
-    $zip = Join-Path $OutputDir 'infoshop-pos.zip'
+    $zip = Join-Path $OutputDir "infoshop-pos-$launcherVersion.zip"
     if (Test-Path $zip) { Remove-Item -Force $zip }
     Say 'zipping bundle...'
     Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $zip -CompressionLevel Optimal
-    Say ("zip: {0} ({1:N0} MB)" -f $zip, ((Get-Item $zip).Length / 1MB))
+    $zipInfo = Get-Item $zip
+    $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $rootManifest.launcher.sha256 = $zipHash
+    $rootManifest.launcher.size = [int64]$zipInfo.Length
+    $manifestJson = $rootManifest | ConvertTo-Json -Depth 6
+    Set-Content -Path (Join-Path $releaseDir 'version.json') -Value $manifestJson -Encoding UTF8
+    # The release manifest for GitHub Releases sits next to the zip, not
+    # inside it, so its hash matches the uploaded launcher asset.
+    Set-Content -Path (Join-Path $OutputDir 'version.json') -Value $manifestJson -Encoding UTF8
+    Say ("zip: {0} ({1:N0} MB)" -f $zip, ($zipInfo.Length / 1MB))
 }
 
 Say 'done'
